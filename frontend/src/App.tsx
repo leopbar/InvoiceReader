@@ -1,7 +1,7 @@
 import React from 'react';
 import { createBrowserRouter, RouterProvider, Link, useLocation, Navigate, Outlet } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
-import { Receipt, Archive, Upload, Users, LogOut, Loader2, Home } from 'lucide-react';
+import { Receipt, Archive, Upload, Users, LogOut, Loader2, Home, Settings } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 
 import UploadPage from './pages/UploadPage';
@@ -9,6 +9,7 @@ import HistoryPage from './pages/HistoryPage';
 import InvoiceDetailPage from './pages/InvoiceDetailPage';
 import LoginPage from './pages/LoginPage';
 import UserManagementPage from './pages/UserManagementPage';
+import SettingsPage from './pages/SettingsPage';
 
 function Navigation() {
   const location = useLocation();
@@ -55,6 +56,18 @@ function Navigation() {
               >
                 <Users size={18} />
                 <span>Users</span>
+              </Link>
+            )}
+
+            {isAdmin && (
+              <Link 
+                to="/settings" 
+                className={`flex items-center space-x-2 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+                  path.startsWith('/settings') ? 'text-blue-600 bg-blue-50' : 'text-gray-600 hover:text-blue-600 hover:bg-gray-50'
+                }`}
+              >
+                <Settings size={18} />
+                <span>Settings</span>
               </Link>
             )}
 
@@ -122,6 +135,10 @@ const router = createBrowserRouter([
       {
         path: "/users",
         element: <UserManagementPage />,
+      },
+      {
+        path: "/settings",
+        element: <SettingsPage />,
       },
     ],
   },

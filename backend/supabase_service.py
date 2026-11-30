@@ -1,5 +1,5 @@
 from backend.database import supabase
-from backend.extraction.schemas import Invoice
+from backend.document_store import is_valid_document_id
 
 def save_invoice(data: dict) -> str:
     # 1. Supplier
@@ -37,12 +37,27 @@ def save_invoice(data: dict) -> str:
         "subtotal": totals.get("subtotal"),
         "tax_amount": totals.get("tax_amount"),
         "discount": totals.get("discount"),
+        "shipping": totals.get("shipping"),
         "total_amount": totals.get("total_amount"),
+        "amount_due": totals.get("amount_due"),
         "payment_terms": inv_info.get("payment_terms"),
         "purchase_order": inv_info.get("purchase_order"),
         "notes": data.get("notes"),
-        "status": "processed"
+        "status": "processed",
+        "field_locations": data.get("field_locations") or [],
+        "warnings": data.get("warnings") or [],
+        "extracted_data": {k: v for k, v in data.items() if k != "metadata"},
     }
+
+    metadata = data.get("metadata") or {}
+    if metadata.get("original_filename"):
+        invoice_record["original_filename"] = metadata.get("original_filename")
+    if metadata.get("file_type"):
+        invoice_record["file_type"] = metadata.get("file_type")
+    if metadata.get("model_used"):
+        invoice_record["model_used"] = metadata.get("model_used")
+    if is_valid_document_id(metadata.get("document_id")):
+        invoice_record["document_id"] = metadata.get("document_id")
     
     inv_res = supabase.table("invoices").insert(invoice_record).execute()
     if not inv_res.data:
@@ -54,27 +69,29 @@ def save_invoice(data: dict) -> str:
     line_items = data.get("line_items", [])
     if line_items:
         items_to_insert = []
-        for item in line_items:
+        for position, item in enumerate(line_items):
             items_to_insert.append({
+                "position": position,
                 "invoice_id": invoice_id,
                 "description": item.get("description"),
                 "quantity": item.get("quantity"),
                 "unit_price": item.get("unit_price"),
                 "total_price": item.get("total_price"),
                 "item_code": item.get("item_code"),
-                "unit": item.get("unit")
+                "unit": item.get("unit"),
+                "tax_rate": item.get("tax_rate"),
             })
         supabase.table("invoice_items").insert(items_to_insert).execute()
         
     # 4. Addresses
     addresses = []
-    bill_to = data.get("bill_to", {})
+    bill_to = dict(data.get("bill_to") or {})
     if bill_to and any(bill_to.values()):
         bill_to["invoice_id"] = invoice_id
         bill_to["address_type"] = "bill_to"
         addresses.append(bill_to)
         
-    ship_to = data.get("ship_to", {})
+    ship_to = dict(data.get("ship_to") or {})
     if ship_to and any(ship_to.values()):
         ship_to["invoice_id"] = invoice_id
         ship_to["address_type"] = "ship_to"

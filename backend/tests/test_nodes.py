@@ -1,131 +1,97 @@
 """
-Tests for backend.extraction.nodes — graph node functions (no LLM calls).
+Tests for backend.extraction.nodes — validation, location filtering and consistency checks.
 """
-import pytest
-from pydantic import ValidationError
+from decimal import Decimal
 
 from backend.extraction.nodes import (
-    preprocess_document_node,
-    select_model_node,
     validate_node,
-    targeted_retry_node,
+    repair_node,
     fallback_model_node,
-    finalize_success_node,
-    finalize_error_node,
+    consistency_warnings,
+    _filter_locations,
+    _value_at,
 )
-
-
-class TestPreprocessDocumentNode:
-    def test_text_input(self):
-        state = {"raw_text": "Invoice #123  Page 1 of 1  Total: $500", "image_base64": None, "file_type": "txt"}
-        result = preprocess_document_node(state)
-        assert "cleaned_text" in result
-        assert "complexity_signal" in result
-        assert "Page 1 of 1" not in result["cleaned_text"]
-
-    def test_image_input(self):
-        state = {"raw_text": None, "image_base64": "abc123", "file_type": "png"}
-        result = preprocess_document_node(state)
-        assert result["complexity_signal"] == "complex"
-
-
-class TestSelectModelNode:
-    def test_simple_gets_cheap(self):
-        state = {"complexity_signal": "simple"}
-        result = select_model_node(state)
-        assert result["current_model"] == "gemini_cheap"
-        assert result["attempts"] == 0
-
-    def test_complex_gets_expensive(self):
-        state = {"complexity_signal": "complex"}
-        result = select_model_node(state)
-        assert result["current_model"] == "gemini_expensive"
-
-    def test_missing_complexity_defaults_to_simple(self):
-        """state.get('complexity_signal', 'simple') default."""
-        state = {}
-        result = select_model_node(state)
-        assert result["current_model"] == "gemini_cheap"
+from backend.extraction.schemas import Invoice
 
 
 class TestValidateNode:
-    def test_valid_data(self, valid_invoice_data):
-        state = {"parsed_data": valid_invoice_data}
-        result = validate_node(state)
-        assert result["validation_errors"] is None
-        assert result["failed_fields"] is None
-        assert result["parsed_data"] is not None
+    def test_valid(self, valid_invoice_data):
+        out = validate_node({"parsed_data": valid_invoice_data, "field_locations": []})
+        assert out["error_kind"] is None
+        assert out["validation_errors"] is None
+        assert out["warnings"] == []
 
-    def test_empty_data_fails(self):
-        """Data with no supplier name, no invoice number, no total should fail."""
-        state = {"parsed_data": {"supplier": {}, "invoice_info": {}, "totals": {}}}
-        result = validate_node(state)
-        assert result["validation_errors"] is not None
-        assert len(result["validation_errors"]) > 0
-        assert result["failed_fields"] is not None
+    def test_invalid_reports_paths(self, empty_invoice_data):
+        out = validate_node({"parsed_data": empty_invoice_data})
+        assert out["error_kind"] == "validation"
+        assert out["validation_errors"][0]["loc"] == "invoice"
 
-    def test_none_data_returns_empty(self):
-        state = {"parsed_data": None}
-        result = validate_node(state)
-        assert result == {}
-
-    def test_missing_parsed_data_key(self):
-        state = {}
-        result = validate_node(state)
-        assert result == {}
+    def test_noop_without_data(self):
+        assert validate_node({"parsed_data": None}) == {}
 
 
-class TestTargetedRetryNode:
-    def test_no_failed_fields_increments_attempts(self):
-        """When failed_fields is None/empty, just increment attempts."""
-        state = {"failed_fields": None, "attempts": 1, "cleaned_text": "some text"}
-        result = targeted_retry_node(state)
-        assert result["attempts"] == 2
-
-    def test_empty_failed_fields_increments_attempts(self):
-        state = {"failed_fields": [], "attempts": 0, "cleaned_text": "text"}
-        result = targeted_retry_node(state)
-        assert result["attempts"] == 1
+def test_repair_node_builds_feedback():
+    out = repair_node({"validation_errors": [{"loc": "line_items.0", "msg": "missing description"}], "repair_attempts": 0})
+    assert out["repair_attempts"] == 1
+    assert out["repair_feedback"] == ["line_items.0: missing description"]
 
 
-class TestFallbackModelNode:
-    def test_gemini_to_openai(self):
-        state = {"current_model": "gemini_cheap"}
-        result = fallback_model_node(state)
-        assert result["current_model"] == "openai_cheap"
-        assert result["fallback_used"] is True
-        assert result["attempts"] == 0
-
-    def test_openai_to_gemini(self):
-        state = {"current_model": "openai_expensive"}
-        result = fallback_model_node(state)
-        assert result["current_model"] == "gemini_expensive"
-
-    def test_resets_state(self):
-        state = {"current_model": "gemini_cheap", "parsed_data": {"some": "data"}, "validation_errors": [{"err": 1}]}
-        result = fallback_model_node(state)
-        assert result["parsed_data"] is None
-        assert result["validation_errors"] is None
-        assert result["failed_fields"] is None
+def test_fallback_node_switches_model():
+    out = fallback_model_node({"current_model": "claude-opus-5-5", "fallback_model": "claude-sonnet-5-5"})
+    assert out["current_model"] == "claude-sonnet-5-5"
+    assert out["fallback_used"] is True
 
 
-class TestFinalizeSuccessNode:
-    def test_sets_final_result(self):
-        data = {"supplier": {"name": "Test"}}
-        state = {"parsed_data": data}
-        result = finalize_success_node(state)
-        assert result["final_result"] == data
-        assert result["final_error"] is None
+class TestLocations:
+    data = {"invoice_info": {"invoice_number": "A1", "due_date": None}, "line_items": [{"total_price": "5.00"}]}
+
+    def test_value_at(self):
+        assert _value_at(self.data, "invoice_info.invoice_number") == "A1"
+        assert _value_at(self.data, "line_items.0.total_price") == "5.00"
+        assert _value_at(self.data, "line_items.3.total_price") is None
+        assert _value_at(self.data, "nope.x") is None
+
+    def test_filter_drops_null_unknown_and_duplicates(self):
+        locs = [
+            {"field": "invoice_info.invoice_number", "page": 1},
+            {"field": "invoice_info.invoice_number", "page": 2},
+            {"field": "invoice_info.due_date", "page": 1},
+            {"field": "line_items.0.total_price", "page": 1},
+            {"field": "line_items", "page": 1},
+            {"field": "made.up", "page": 1},
+        ]
+        kept = _filter_locations(locs, self.data)
+        assert [(l["field"], l["page"]) for l in kept] == [
+            ("invoice_info.invoice_number", 1),
+            ("line_items.0.total_price", 1),
+        ]
 
 
-class TestFinalizeErrorNode:
-    def test_formats_errors(self):
-        state = {"validation_errors": [{"type": "api_error", "msg": "quota exceeded"}]}
-        result = finalize_error_node(state)
-        assert result["final_result"] is None
-        assert "quota exceeded" in result["final_error"]
+class TestConsistencyWarnings:
+    def test_clean_invoice(self, valid_invoice_data):
+        assert consistency_warnings(Invoice.model_validate(valid_invoice_data)) == []
 
-    def test_no_errors(self):
-        state = {}
-        result = finalize_error_node(state)
-        assert "Unknown extraction error" in result["final_error"]
+    def test_subtotal_mismatch(self, valid_invoice_data):
+        valid_invoice_data["totals"]["subtotal"] = "450.00"
+        valid_invoice_data["totals"]["total_amount"] = "490.00"
+        w = consistency_warnings(Invoice.model_validate(valid_invoice_data))
+        assert any("Line items add up to 500.00" in x for x in w)
+
+    def test_total_mismatch(self, valid_invoice_data):
+        valid_invoice_data["totals"]["total_amount"] = "999.00"
+        w = consistency_warnings(Invoice.model_validate(valid_invoice_data))
+        assert any("but the total is 999.00" in x for x in w)
+
+    def test_line_math(self, valid_invoice_data):
+        valid_invoice_data["line_items"][0]["total_price"] = "300.00"
+        w = consistency_warnings(Invoice.model_validate(valid_invoice_data))
+        assert any(x.startswith("Line 1:") for x in w)
+
+    def test_due_before_invoice_date(self, valid_invoice_data):
+        valid_invoice_data["invoice_info"]["due_date"] = "2024-01-01"
+        w = consistency_warnings(Invoice.model_validate(valid_invoice_data))
+        assert "The due date is before the invoice date." in w
+
+    def test_rounding_tolerated(self, valid_invoice_data):
+        valid_invoice_data["totals"]["total_amount"] = "540.03"
+        assert consistency_warnings(Invoice.model_validate(valid_invoice_data)) == []

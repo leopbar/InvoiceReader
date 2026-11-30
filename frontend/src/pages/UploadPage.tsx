@@ -1,10 +1,10 @@
 import React, { useCallback, useState, useEffect } from 'react';
-import { useBlocker } from 'react-router-dom';
+import { useBlocker, Link } from 'react-router-dom';
 import { useDropzone } from 'react-dropzone';
 import {
   UploadCloud, FileText, Loader2, CheckCircle, AlertCircle,
   RotateCcw, Check, X, Clock, Cpu, Database, Zap, RefreshCw, FileSearch, Brain,
-  ChevronRight
+  ChevronRight, Columns2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { uploadInvoiceStreaming, saveInvoice } from '../services/api';
@@ -50,6 +50,7 @@ interface FileResult {
   error?: string;
   isSaved?: boolean;
   saveError?: string;
+  invoiceId?: string;
 }
 
 function getFriendlyErrorMessage(error: string): { title: string, message: string } {
@@ -62,7 +63,28 @@ function getFriendlyErrorMessage(error: string): { title: string, message: strin
     };
   }
   
-  if (lowError.includes("429") || lowError.includes("quota") || lowError.includes("rate limit")) {
+  if (lowError.includes("not configured") || lowError.includes("api key")) {
+    return {
+      title: "AI model not configured",
+      message: `${error} An administrator can fix this under Settings.`
+    };
+  }
+
+  if (lowError.includes("does not look like an invoice")) {
+    return {
+      title: "Not an invoice",
+      message: "This document doesn't look like an invoice, bill or receipt. Please check you uploaded the right file."
+    };
+  }
+
+  if (lowError.includes("declined")) {
+    return {
+      title: "Document could not be processed",
+      message: "The AI model declined to process this document."
+    };
+  }
+
+  if (lowError.includes("temporarily unavailable") || lowError.includes("overloaded") || lowError.includes("429") || lowError.includes("quota") || lowError.includes("rate limit")) {
     return {
       title: "AI service is busy",
       message: "The AI service is temporarily overwhelmed. Please wait a few moments and try re-uploading this file."
@@ -85,7 +107,7 @@ function getFriendlyErrorMessage(error: string): { title: string, message: strin
 
   return {
     title: "Extraction failed",
-    message: "Something went wrong while analyzing the document. You can try re-uploading it or check if the file is valid."
+    message: `Something went wrong while analyzing the document: ${error}`
   };
 }
 
@@ -263,11 +285,11 @@ export default function UploadPage() {
       updateStep(i, 'saving_data', 'active');
 
       try {
-        await saveInvoice(extractionResult.data);
+        const saved = await saveInvoice(extractionResult.data);
         updateStep(i, 'saving_data', 'done');
         setFileResults(prev => {
           const next = [...prev];
-          next[i] = { ...next[i], status: 'success', data: extractionResult, isSaved: true };
+          next[i] = { ...next[i], status: 'success', data: extractionResult, isSaved: true, invoiceId: saved?.invoice_id };
           return next;
         });
       } catch (saveErr: any) {
@@ -299,8 +321,9 @@ export default function UploadPage() {
       'image/png': ['.png'],
       'image/jpeg': ['.jpeg', '.jpg'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
-      'application/msword': ['.doc'],
+      'image/webp': ['.webp'],
       'text/plain': ['.txt'],
+      'text/csv': ['.csv'],
     }
   });
 
@@ -318,13 +341,13 @@ export default function UploadPage() {
     });
 
     try {
-      await saveInvoice(result.data.data);
+      const saved = await saveInvoice(result.data.data);
       setFileResults(prev => {
         const next = [...prev];
         const steps = next[index].steps.map(s =>
           s.id === 'saving_data' ? { ...s, status: 'done' as StepStatus } : s
         );
-        next[index] = { ...next[index], steps, isSaved: true };
+        next[index] = { ...next[index], steps, isSaved: true, invoiceId: saved?.invoice_id };
         return next;
       });
       toast.success('Saved successfully!');
@@ -422,6 +445,14 @@ export default function UploadPage() {
                   <span className="text-[10px] uppercase tracking-wider font-bold bg-green-100 text-green-700 px-2 py-0.5 rounded-full flex items-center gap-1">
                     <Check size={9} strokeWidth={3} /> Saved
                   </span>
+                )}
+                {result.invoiceId && (
+                  <Link
+                    to={`/invoice/${result.invoiceId}`}
+                    className="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:bg-blue-50 px-2 py-0.5 rounded flex items-center gap-1"
+                  >
+                    <Columns2 size={12} /> Review side by side
+                  </Link>
                 )}
                 {result.status === 'error' && (
                   <span className="text-[10px] uppercase tracking-wider font-bold bg-red-100 text-red-700 px-2 py-0.5 rounded-full">Failed</span>

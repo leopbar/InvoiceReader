@@ -137,3 +137,68 @@ export const getMe = async () => {
   const response = await apiClient.get('/me');
   return response.data;
 };
+
+// ─── Original document for the side-by-side review screen ───────────────────
+export interface DocumentPage {
+  url: string | null;
+  width: number;
+  height: number;
+}
+
+export interface DocumentView {
+  document_id: string;
+  kind: 'pages' | 'text';
+  file_type: string;
+  filename: string;
+  pages: DocumentPage[];
+  text: string | null;
+  original_url: string | null;
+}
+
+export const getInvoiceDocument = async (invoiceId: string): Promise<DocumentView> => {
+  const response = await apiClient.get(`/invoices/${invoiceId}/document`);
+  return response.data;
+};
+
+// ─── Admin: LLM settings ─────────────────────────────────────────────────────
+export interface LLMModelOption {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface LLMSettings {
+  model: string;
+  effort: string;
+  fallback_model: string | null;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  api_key_source: 'database' | 'environment' | 'none';
+}
+
+export interface LLMSettingsResponse {
+  settings: LLMSettings;
+  models: LLMModelOption[];
+  effort_levels: string[];
+}
+
+export const getLLMSettings = async (): Promise<LLMSettingsResponse> => {
+  const response = await apiClient.get('/admin/llm-settings');
+  return response.data;
+};
+
+export const updateLLMSettings = async (body: {
+  model: string;
+  effort: string;
+  fallback_model: string | null;
+  api_key?: string;
+  clear_api_key?: boolean;
+}): Promise<{ settings: LLMSettings }> => {
+  const response = await apiClient.put('/admin/llm-settings', body);
+  return response.data;
+};
+
+export const testLLMKey = async (body: { api_key?: string; model?: string }) => {
+  const response = await apiClient.post('/admin/llm-settings/test', body);
+  return response.data as { ok: boolean; model: string; display_name: string };
+};
