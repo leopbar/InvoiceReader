@@ -9,20 +9,9 @@ import pytest
 from backend.extraction import llm_clients
 from backend.extraction.llm_clients import LLMConfigError, LLMRefusalError, extract_with_claude
 from backend.settings_service import LLMSettings
+from backend.tests.conftest import flat_extraction
 
-VALID = {
-    "is_invoice": True,
-    "supplier": {"name": "Acme", "address": None, "tax_id": None, "phone": None, "email": None},
-    "invoice_info": {"invoice_number": "1", "invoice_date": None, "due_date": None, "currency": None,
-                     "payment_terms": None, "purchase_order": None},
-    "bill_to": {k: None for k in ["company_name", "address_line", "city", "state", "zip_code", "country"]},
-    "ship_to": {k: None for k in ["company_name", "address_line", "city", "state", "zip_code", "country"]},
-    "line_items": [],
-    "totals": {"subtotal": None, "tax_amount": None, "discount": None, "shipping": None,
-               "total_amount": None, "amount_due": None},
-    "notes": None,
-    "locations": [],
-}
+VALID = flat_extraction(supplier_name="Acme", invoice_number="1")
 
 
 class FakeClient:
@@ -61,7 +50,7 @@ def test_request_shape_opus(setup):
     assert call["output_config"]["format"]["type"] == "json_schema"
     assert call["fallbacks"] == "default"
     assert "thinking" not in call and "temperature" not in call
-    assert res.parsed.supplier.name == "Acme"
+    assert res.parsed.supplier_name == "Acme"
     assert res.input_tokens == 100
 
 

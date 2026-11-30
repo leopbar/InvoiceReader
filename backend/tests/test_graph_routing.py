@@ -9,6 +9,7 @@ from backend.extraction.graph import route_after_validate, build_graph, run_extr
 from backend.extraction.llm_clients import LLMResponse, LLMTransientError, LLMConfigError
 from backend.extraction.schemas import LLMExtraction
 from backend.settings_service import LLMSettings
+from backend.tests.conftest import flat_extraction
 
 
 class TestRouteAfterValidate:
@@ -48,24 +49,21 @@ def test_graph_compiles():
 # ─── End-to-end with a fake client ────────────────────────────────────────────
 
 def _extraction(**overrides) -> LLMExtraction:
-    base = {
-        "is_invoice": True,
-        "supplier": {"name": "Acme Corp", "address": None, "tax_id": None, "phone": None, "email": None},
-        "invoice_info": {"invoice_number": "INV-1", "invoice_date": "2025-04-16", "due_date": None,
-                         "currency": "usd", "payment_terms": None, "purchase_order": None},
-        "bill_to": {k: None for k in ["company_name", "address_line", "city", "state", "zip_code", "country"]},
-        "ship_to": {k: None for k in ["company_name", "address_line", "city", "state", "zip_code", "country"]},
-        "line_items": [{"description": "Cloud plan", "item_code": None, "quantity": 1, "unit": None,
-                        "unit_price": 120.0, "total_price": 120.0, "tax_rate": None}],
-        "totals": {"subtotal": 120.0, "tax_amount": None, "discount": None, "shipping": None,
-                   "total_amount": 120.0, "amount_due": None},
-        "notes": None,
-        "locations": [
-            {"field": "invoice_info.invoice_number", "page": 1, "source_text": "INV-1",
-             "box": {"x0": 600, "y0": 100, "x1": 700, "y1": 120}},
-            {"field": "invoice_info.due_date", "page": 1, "source_text": None, "box": None},  # null field → dropped
+    base = flat_extraction(
+        supplier_name="Acme Corp",
+        invoice_number="INV-1",
+        invoice_date="2025-04-16",
+        currency="usd",
+        line_items=[{"description": "Cloud plan", "item_code": "", "quantity": 1, "unit": "",
+                     "unit_price": 120.0, "total_price": 120.0, "tax_rate": None}],
+        subtotal=120.0,
+        total_amount=120.0,
+        locations=[
+            {"field": "invoice_number", "page": 1, "source_text": "INV-1", "box": [600, 100, 700, 120]},
+            {"field": "due_date", "page": 1, "source_text": "", "box": []},   # empty field -> dropped
+            {"field": "made_up_field", "page": 1, "source_text": "x", "box": []},  # unknown -> dropped
         ],
-    }
+    )
     base.update(overrides)
     return LLMExtraction.model_validate(base)
 
@@ -128,14 +126,7 @@ def test_config_error_does_not_retry(settings, monkeypatch):
 
 
 def test_validation_error_triggers_one_repair(settings, monkeypatch):
-    empty = _extraction(
-        supplier={"name": None, "address": None, "tax_id": None, "phone": None, "email": None},
-        invoice_info={"invoice_number": None, "invoice_date": None, "due_date": None, "currency": None,
-                      "payment_terms": None, "purchase_order": None},
-        totals={"subtotal": None, "tax_amount": None, "discount": None, "shipping": None,
-                "total_amount": None, "amount_due": None},
-        line_items=[], locations=[],
-    )
+    empty = LLMExtraction.model_validate(flat_extraction())
     calls = []
     monkeypatch.setattr(nodes_mod, "extract_with_claude", _fake([empty, _extraction()], calls))
     result = run_extraction(text="x", pages=[], file_type="txt")

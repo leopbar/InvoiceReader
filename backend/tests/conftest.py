@@ -60,3 +60,17 @@ def empty_invoice_data():
         "line_items": [],
         "totals": {},
     }
+
+
+def flat_extraction(**overrides) -> dict:
+    base = {k: "" for k in [
+        "supplier_name", "supplier_address", "supplier_tax_id", "supplier_phone", "supplier_email",
+        "invoice_number", "invoice_date", "due_date", "currency", "payment_terms", "purchase_order",
+        "bill_to_company", "bill_to_address_line", "bill_to_city", "bill_to_state", "bill_to_zip", "bill_to_country",
+        "ship_to_company", "ship_to_address_line", "ship_to_city", "ship_to_state", "ship_to_zip", "ship_to_country",
+        "notes",
+    ]}
+    base.update({k: None for k in ["subtotal", "tax_amount", "discount", "shipping", "total_amount", "amount_due"]})
+    base.update({"is_invoice": True, "line_items": [], "locations": []})
+    base.update(overrides)
+    return base

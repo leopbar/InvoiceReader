@@ -144,102 +144,156 @@ class ExtractionResult(BaseModel):
 # ─────────────────────────────────────────────────────────────────────────────
 # LLM output model (sent to Claude as the structured-output schema)
 #
-# Kept separate from the domain model on purpose:
-#   * numbers are plain floats (Decimal's JSON schema carries a regex pattern),
-#   * no validators that raise — a "bad" answer must still parse so the graph can
-#     decide whether to repair it,
-#   * it carries the evidence (page + box + verbatim text) for each value.
+# Deliberately FLAT and mostly non-nullable: structured outputs compile the schema
+# into a grammar, and a nested schema with ~40 nullable fields is rejected with
+# "compiled grammar is too large". So:
+#   * text fields are plain strings, "" meaning "not printed on the document",
+#   * money/quantities are nullable floats (Decimal's schema carries a regex),
+#   * boxes are a list of 4 ints ([] when unknown),
+#   * no validators that raise — the graph decides whether to repair.
+# `invoice_dict()` / `field_locations()` map this back to the nested domain shape.
 # ─────────────────────────────────────────────────────────────────────────────
 
-class LLMBox(BaseModel):
-    """Box in 0-1000 integer coordinates relative to the page image (top-left origin)."""
-    x0: int
-    y0: int
-    x1: int
-    y1: int
+# flat output key -> dotted path in the domain Invoice
+FLAT_FIELD_PATHS = {
+    "supplier_name": "supplier.name",
+    "supplier_address": "supplier.address",
+    "supplier_tax_id": "supplier.tax_id",
+    "supplier_phone": "supplier.phone",
+    "supplier_email": "supplier.email",
+    "invoice_number": "invoice_info.invoice_number",
+    "invoice_date": "invoice_info.invoice_date",
+    "due_date": "invoice_info.due_date",
+    "currency": "invoice_info.currency",
+    "payment_terms": "invoice_info.payment_terms",
+    "purchase_order": "invoice_info.purchase_order",
+    "bill_to_company": "bill_to.company_name",
+    "bill_to_address_line": "bill_to.address_line",
+    "bill_to_city": "bill_to.city",
+    "bill_to_state": "bill_to.state",
+    "bill_to_zip": "bill_to.zip_code",
+    "bill_to_country": "bill_to.country",
+    "ship_to_company": "ship_to.company_name",
+    "ship_to_address_line": "ship_to.address_line",
+    "ship_to_city": "ship_to.city",
+    "ship_to_state": "ship_to.state",
+    "ship_to_zip": "ship_to.zip_code",
+    "ship_to_country": "ship_to.country",
+    "subtotal": "totals.subtotal",
+    "tax_amount": "totals.tax_amount",
+    "discount": "totals.discount",
+    "shipping": "totals.shipping",
+    "total_amount": "totals.total_amount",
+    "amount_due": "totals.amount_due",
+    "notes": "notes",
+}
+ITEM_FIELDS = ["description", "item_code", "quantity", "unit", "unit_price", "total_price", "tax_rate"]
+
+
+def _s(v: Optional[str]) -> Optional[str]:
+    v = (v or "").strip()
+    return v if v and v.lower() not in ("null", "none", "n/a") else None
+
+
+def domain_path(flat_field: str) -> Optional[str]:
+    """Map a location's field name (flat key or "line_items.N.key") to the domain path."""
+    f = (flat_field or "").strip()
+    if f in FLAT_FIELD_PATHS:
+        return FLAT_FIELD_PATHS[f]
+    if f in FLAT_FIELD_PATHS.values():
+        return f
+    parts = f.split(".")
+    if len(parts) == 3 and parts[0] == "line_items" and parts[1].isdigit() and parts[2] in ITEM_FIELDS:
+        return f
+    return None
+
+
+class LLMLineItem(BaseModel):
+    description: str
+    item_code: str
+    quantity: Optional[float]
+    unit: str
+    unit_price: Optional[float]
+    total_price: Optional[float]
+    tax_rate: Optional[float]
 
 
 class LLMFieldLocation(BaseModel):
-    field: str = Field(description='Dotted path of the field, e.g. "invoice_info.invoice_number" or "line_items.0.total_price".')
-    page: int = Field(description="1-based page number where the value appears.")
-    source_text: Optional[str] = Field(description="The value exactly as printed in the document.")
-    box: Optional[LLMBox] = Field(description="Tight box around the printed value, 0-1000 scale. Null for text-only documents.")
+    field: str
+    page: int
+    source_text: str
+    box: List[int]
 
 
-class LLMSupplier(BaseModel):
-    name: Optional[str]
-    address: Optional[str]
-    tax_id: Optional[str]
-    phone: Optional[str]
-    email: Optional[str]
-
-
-class LLMAddress(BaseModel):
-    company_name: Optional[str]
-    address_line: Optional[str]
-    city: Optional[str]
-    state: Optional[str]
-    zip_code: Optional[str]
-    country: Optional[str]
-
-
-class LLMInvoiceInfo(BaseModel):
-    invoice_number: Optional[str]
-    invoice_date: Optional[str] = Field(description="YYYY-MM-DD or null")
-    due_date: Optional[str] = Field(description="YYYY-MM-DD or null")
-    currency: Optional[str] = Field(description="ISO 4217 code, e.g. USD, EUR, BRL")
-    payment_terms: Optional[str]
-    purchase_order: Optional[str]
-
-
-class LLMInvoiceItem(BaseModel):
-    description: Optional[str]
-    item_code: Optional[str]
-    quantity: Optional[float]
-    unit: Optional[str]
-    unit_price: Optional[float]
-    total_price: Optional[float]
-    tax_rate: Optional[float] = Field(description="Percentage, e.g. 8.5 for 8.5%")
-
-
-class LLMTotals(BaseModel):
+class LLMExtraction(BaseModel):
+    is_invoice: bool
+    supplier_name: str
+    supplier_address: str
+    supplier_tax_id: str
+    supplier_phone: str
+    supplier_email: str
+    invoice_number: str
+    invoice_date: str
+    due_date: str
+    currency: str
+    payment_terms: str
+    purchase_order: str
+    bill_to_company: str
+    bill_to_address_line: str
+    bill_to_city: str
+    bill_to_state: str
+    bill_to_zip: str
+    bill_to_country: str
+    ship_to_company: str
+    ship_to_address_line: str
+    ship_to_city: str
+    ship_to_state: str
+    ship_to_zip: str
+    ship_to_country: str
+    line_items: List[LLMLineItem]
     subtotal: Optional[float]
     tax_amount: Optional[float]
     discount: Optional[float]
     shipping: Optional[float]
     total_amount: Optional[float]
     amount_due: Optional[float]
-
-
-class LLMExtraction(BaseModel):
-    is_invoice: bool = Field(description="False if the document is not an invoice, bill or receipt.")
-    supplier: LLMSupplier
-    invoice_info: LLMInvoiceInfo
-    bill_to: LLMAddress
-    ship_to: LLMAddress
-    line_items: List[LLMInvoiceItem]
-    totals: LLMTotals
-    notes: Optional[str]
+    notes: str
     locations: List[LLMFieldLocation]
 
     def invoice_dict(self) -> Dict[str, Any]:
-        data = self.model_dump(mode="json", exclude={"locations", "is_invoice"})
+        data: Dict[str, Any] = {"supplier": {}, "invoice_info": {}, "bill_to": {}, "ship_to": {}, "totals": {}}
+        for flat, path in FLAT_FIELD_PATHS.items():
+            value = getattr(self, flat)
+            if isinstance(value, str):
+                value = _s(value)
+            if "." in path:
+                group, key = path.split(".")
+                data[group][key] = value
+            else:
+                data[path] = value
+        data["line_items"] = [
+            {k: (_s(v) if isinstance(v, str) else v) for k, v in item.model_dump().items()}
+            for item in self.line_items
+        ]
         return data
 
     def field_locations(self) -> List[Dict[str, Any]]:
         out = []
         for loc in self.locations:
+            path = domain_path(loc.field)
+            if not path:
+                continue
             box = None
-            if loc.box is not None:
-                b = loc.box
-                x0, x1 = sorted((b.x0, b.x1))
-                y0, y1 = sorted((b.y0, b.y1))
-                clamp = lambda v: max(0.0, min(1.0, v / 1000.0))
-                box = {"x0": clamp(x0), "y0": clamp(y0), "x1": clamp(x1), "y1": clamp(y1)}
+            if len(loc.box) == 4:
+                x0, x1 = sorted((loc.box[0], loc.box[2]))
+                y0, y1 = sorted((loc.box[1], loc.box[3]))
+                if x1 > x0 and y1 > y0:
+                    clamp = lambda v: max(0.0, min(1.0, v / 1000.0))
+                    box = {"x0": clamp(x0), "y0": clamp(y0), "x1": clamp(x1), "y1": clamp(y1)}
             out.append({
-                "field": loc.field,
+                "field": path,
                 "page": max(1, loc.page),
                 "box": box,
-                "source_text": loc.source_text,
+                "source_text": _s(loc.source_text),
             })
         return out
