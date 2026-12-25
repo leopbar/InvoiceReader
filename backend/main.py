@@ -5,18 +5,21 @@ import asyncio
 import logging
 import traceback
 import threading
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Header
+from datetime import datetime
+from uuid import UUID
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from typing import Optional, List, Any
 
 from backend.file_processor import process_file, UnsupportedFileError
 from backend.extraction import run_extraction, ExtractionResult, InvoiceWithMetadata
 from backend.extraction.llm_clients import LLMConfigError, test_api_key
-from backend.supabase_service import save_invoice
-from backend.database import supabase, supabase_admin
-from backend.document_store import store_document, get_document_view, delete_documents
+from backend import auth, invoice_store
+from backend.auth import User
+from backend.database import connection
+from backend.document_store import store_document, get_document_view, delete_documents, find_signed_file
 from backend.settings_service import (
     AVAILABLE_MODELS,
     EFFORT_LEVELS,
@@ -69,39 +72,22 @@ STREAM_HEARTBEAT_SECONDS = 15
 STREAM_TOTAL_TIMEOUT = 20 * 60
 
 # Authentication Dependency
-def verify_token(authorization: Optional[str] = Header(None)):
+def bearer_token(authorization: Optional[str] = Header(None)) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Unauthorized: Missing or invalid Bearer token")
-    token = authorization.split(" ")[1]
-    
-    try:
-        user_res = supabase.auth.get_user(token)
-        if not user_res or not user_res.user:
-            raise HTTPException(status_code=401, detail="Unauthorized: Invalid token")
-        return user_res.user
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=401, detail=f"Unauthorized: {str(e)}")
+    return authorization[len("Bearer "):].strip()
+
+def verify_token(token: str = Depends(bearer_token)) -> User:
+    user = auth.authenticate(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired session")
+    return user
 
 # Require Admin check
-def verify_admin(user = Depends(verify_token)):
-    if not supabase_admin:
-        logger.error("supabase_admin client is not configured. Check SUPABASE_SERVICE_ROLE_KEY in .env")
-        raise HTTPException(status_code=500, detail="Internal admin client configuration missing")
-        
-    try:
-        role_res = supabase_admin.table("user_roles").select("role").eq("user_id", user.id).execute()
-        
-        if not role_res.data or role_res.data[0]["role"] != "admin":
-            raise HTTPException(status_code=403, detail="Forbidden: Admin access required")
-            
-        return user
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error verifying admin role: {traceback.format_exc()}")
-        raise HTTPException(status_code=403, detail="Forbidden: Admin access verification failed")
+def verify_admin(user: User = Depends(verify_token)) -> User:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Forbidden: Admin access required")
+    return user
 
 @app.get("/")
 def read_root():
@@ -109,22 +95,51 @@ def read_root():
 
 @app.get("/api/health")
 def health_check():
+    try:
+        with connection() as conn:
+            conn.execute("SELECT 1")
+    except Exception as e:
+        logger.error(f"Health check could not reach the database: {e}")
+        raise HTTPException(status_code=503, detail="Database unavailable")
     return {"status": "ok"}
 
 class UserProfile(BaseModel):
     id: str
     email: str
     role: str
+    created_at: datetime
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+class LoginResponse(BaseModel):
+    token: str
+    user: UserProfile
+
+@app.post("/api/auth/login", response_model=LoginResponse)
+def login(body: LoginRequest, request: Request):
+    # nginx sets X-Real-IP; the API port itself is only reachable from the server.
+    ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "unknown")
+    try:
+        token, user = auth.login(body.email, body.password, ip)
+    except auth.InvalidCredentials:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    except auth.TooManyAttempts:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {auth.LOGIN_FAILURE_WINDOW_MINUTES} minutes.",
+        )
+    return {"token": token, "user": user}
+
+@app.post("/api/auth/logout")
+def logout(token: str = Depends(bearer_token)):
+    auth.logout(token)
+    return {"status": "success"}
 
 @app.get("/api/me", response_model=UserProfile)
 def get_me(user = Depends(verify_token)):
-    try:
-        role_res = supabase_admin.table("user_roles").select("role").eq("user_id", user.id).execute()
-        role = role_res.data[0]["role"] if role_res.data else "user"
-        return {"id": user.id, "email": user.email, "role": role}
-    except Exception as e:
-        logger.error(f"Error fetching user role: {str(e)}")
-        return {"id": user.id, "email": user.email, "role": "user"}
+    return user
 
 def _read_and_process(file_bytes: bytes, filename: str):
     if len(file_bytes) > MAX_UPLOAD_SIZE:
@@ -140,10 +155,10 @@ def _read_and_process(file_bytes: bytes, filename: str):
     return processed
 
 
-def _store_original(file_bytes: bytes, filename: str, processed, content_type: Optional[str]) -> Optional[str]:
+def _store_original(file_bytes: bytes, filename: str, processed) -> Optional[str]:
     """Store the document for the review screen. Extraction still works if storage fails."""
     try:
-        return store_document(file_bytes, filename, processed, content_type)
+        return store_document(file_bytes, filename, processed)
     except Exception:
         logger.error(f"Could not store original document: {traceback.format_exc()}")
         return None
@@ -164,10 +179,10 @@ def _attach_metadata(result: dict, filename: str, processed, document_id: Option
 async def upload_invoice(file: UploadFile = File(...), user = Depends(verify_token)):
     file_bytes = await file.read()
     filename = file.filename or "upload"
-    processed = _read_and_process(file_bytes, filename)
+    processed = await asyncio.to_thread(_read_and_process, file_bytes, filename)
     try:
         result = await asyncio.to_thread(
-            run_extraction, text=processed["text"], pages=processed["pages"], file_type=processed["file_type"]
+            run_extraction, text=processed["text"], pages=processed["pages"], page_words=processed.get("words"), file_type=processed["file_type"]
         )
     except Exception as e:
         logger.error(f"Error extracting invoice: {traceback.format_exc()}")
@@ -183,7 +198,7 @@ async def upload_invoice(file: UploadFile = File(...), user = Depends(verify_tok
                 "model_used": result.get("model_used"),
             },
         )
-    document_id = await asyncio.to_thread(_store_original, file_bytes, filename, processed, file.content_type)
+    document_id = await asyncio.to_thread(_store_original, file_bytes, filename, processed)
     return _attach_metadata(result, filename, processed, document_id)
 
 
@@ -197,8 +212,7 @@ async def upload_invoice_stream(file: UploadFile = File(...), user = Depends(ver
     """
     file_bytes = await file.read()
     filename = file.filename or "upload"
-    content_type = file.content_type
-    processed = _read_and_process(file_bytes, filename)
+    processed = await asyncio.to_thread(_read_and_process, file_bytes, filename)
 
     progress_q: queue.Queue = queue.Queue()
     SENTINEL = object()
@@ -210,11 +224,11 @@ async def upload_invoice_stream(file: UploadFile = File(...), user = Depends(ver
         try:
             result = run_extraction(
                 text=processed["text"],
-                pages=processed["pages"],
+                pages=processed["pages"], page_words=processed.get("words"),
                 file_type=processed["file_type"],
                 progress_callback=on_progress,
             )
-            document_id = _store_original(file_bytes, filename, processed, content_type) if result.get("success") else None
+            document_id = _store_original(file_bytes, filename, processed) if result.get("success") else None
             progress_q.put({"type": "result", "data": _attach_metadata(result, filename, processed, document_id)})
         except Exception as e:
             logger.error(f"Streaming extraction failed: {traceback.format_exc()}")
@@ -259,7 +273,7 @@ class SavedInvoiceResponse(BaseModel):
 def save_extracted_invoice(request: SaveInvoiceRequest, user = Depends(verify_token)):
     try:
         data = request.data.model_dump(mode="json")
-        invoice_id = save_invoice(data)
+        invoice_id = invoice_store.save_invoice(data)
         return {"status": "success", "invoice_id": invoice_id}
     except Exception as e:
         logger.error(f"Error saving invoice: {traceback.format_exc()}")
@@ -268,61 +282,56 @@ def save_extracted_invoice(request: SaveInvoiceRequest, user = Depends(verify_to
 @app.get("/api/invoices")
 def list_invoices(user = Depends(verify_token)):
     try:
-        res = supabase.table("invoices").select("*, suppliers(*), invoice_addresses(*)").execute()
-        return {"invoices": res.data}
+        return {"invoices": invoice_store.list_invoices()}
     except Exception as e:
         logger.error(f"Error listing invoices: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=str(e))
 
 class DeleteInvoicesRequest(BaseModel):
-    invoice_ids: list[str]
+    invoice_ids: list[UUID]
 
 @app.post("/api/invoices/delete")
 def delete_invoices(request: DeleteInvoicesRequest, user = Depends(verify_token)):
     try:
-        if not request.invoice_ids:
-            return {"status": "success", "deleted": 0}
-
-        docs = supabase.table("invoices").select("document_id").in_("id", request.invoice_ids).execute()
-        supabase.table("invoices").delete().in_("id", request.invoice_ids).execute()
-        delete_documents([d.get("document_id") for d in (docs.data or [])])
-        return {"status": "success", "deleted": len(request.invoice_ids)}
+        document_ids = invoice_store.delete_invoices(request.invoice_ids)
+        delete_documents(document_ids)
+        return {"status": "success", "deleted": len(document_ids)}
     except Exception as e:
         logger.error(f"Error deleting invoices: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/invoices/{id}")
-def get_invoice(id: str, user = Depends(verify_token)):
+def get_invoice(id: UUID, user = Depends(verify_token)):
     try:
-        inv_res = supabase.table("invoices").select("*, suppliers(*)").eq("id", id).execute()
-        if not inv_res.data:
-            raise HTTPException(status_code=404, detail="Invoice not found")
-
-        invoice = inv_res.data[0]
-
-        items_res = supabase.table("invoice_items").select("*").eq("invoice_id", id).order("position").execute()
-        invoice["items"] = items_res.data
-
-        addr_res = supabase.table("invoice_addresses").select("*").eq("invoice_id", id).execute()
-        invoice["addresses"] = addr_res.data
-
-        return invoice
-    except HTTPException:
-        raise
+        invoice = invoice_store.get_invoice(id)
     except Exception as e:
         logger.error(f"Error getting invoice: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=str(e))
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return invoice
 
 @app.get("/api/invoices/{id}/document")
-def get_invoice_document(id: str, user = Depends(verify_token)):
-    inv_res = supabase.table("invoices").select("document_id").eq("id", id).execute()
-    if not inv_res.data:
+def get_invoice_document(id: UUID, user = Depends(verify_token)):
+    invoice = invoice_store.get_invoice(id)
+    if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
-    document_id = inv_res.data[0].get("document_id")
-    view = get_document_view(document_id) if document_id else None
+    view = get_document_view(invoice["document_id"])
     if not view:
         raise HTTPException(status_code=404, detail="The original document is not available for this invoice.")
     return view
+
+@app.get("/api/documents/{document_id}/{filename}")
+def get_document_file(document_id: str, filename: str, expires: int, signature: str):
+    """Page images and originals. No login header here (an <img> cannot send one): the signed link is the permission."""
+    found = find_signed_file(document_id, filename, expires, signature)
+    if not found:
+        raise HTTPException(status_code=404, detail="This link is invalid or has expired.")
+    path, media_type = found
+    return FileResponse(
+        path, media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"},
+    )
 
 # ================= ADMIN: LLM SETTINGS ================= #
 
@@ -339,7 +348,7 @@ class LLMKeyTest(BaseModel):
 
 @app.get("/api/admin/llm-settings")
 def read_llm_settings(admin_user = Depends(verify_admin)):
-    settings = get_llm_settings(force_refresh=True)
+    settings = get_llm_settings()
     return {
         "settings": settings.public_dict(),
         "models": AVAILABLE_MODELS,
@@ -366,7 +375,7 @@ def write_llm_settings(body: LLMSettingsUpdate, admin_user = Depends(verify_admi
 
 @app.post("/api/admin/llm-settings/test")
 def test_llm_settings(body: LLMKeyTest, admin_user = Depends(verify_admin)):
-    settings = get_llm_settings(force_refresh=True)
+    settings = get_llm_settings()
     key = (body.api_key or "").strip() or settings.api_key
     if not key:
         raise HTTPException(status_code=400, detail="No API key to test.")
@@ -386,50 +395,22 @@ class UserCreate(BaseModel):
 
 @app.get("/api/users", response_model=List[UserProfile])
 def get_all_users(admin_user = Depends(verify_admin)):
-    if not supabase_admin:
-        raise HTTPException(status_code=500, detail="Admin client not configured")
-    try:
-        res = supabase_admin.table("user_roles").select("*").execute()
-        return res.data
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return auth.list_users()
 
 @app.post("/api/users", response_model=UserProfile)
 def create_new_user(user_data: UserCreate, admin_user = Depends(verify_admin)):
-    if not supabase_admin:
-        raise HTTPException(status_code=500, detail="Admin client not configured")
     try:
-        new_user = supabase_admin.auth.admin.create_user({
-            "email": user_data.email,
-            "password": user_data.password,
-            "email_confirm": True
-        })
-        new_uid = new_user.user.id
-        
-        supabase_admin.table("user_roles").insert({
-            "user_id": new_uid,
-            "email": user_data.email,
-            "role": user_data.role
-        }).execute()
-        
-        return {"status": "success", "user_id": new_uid}
-    except Exception as e:
+        return auth.create_user(user_data.email, user_data.password, user_data.role)
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.delete("/api/users/{target_id}")
-def delete_system_user(target_id: str, admin_user = Depends(verify_admin)):
-    if target_id == admin_user.id:
+def delete_system_user(target_id: UUID, admin_user = Depends(verify_admin)):
+    if str(target_id) == admin_user.id:
         raise HTTPException(status_code=400, detail="Cannot delete yourself")
-    if not supabase_admin:
-        raise HTTPException(status_code=500, detail="Admin client not configured")
-        
-    try:
-        supabase_admin.auth.admin.delete_user(target_id)
-        # Manual cleanup just in case ON DELETE CASCADE is not set
-        supabase_admin.table("user_roles").delete().eq("user_id", target_id).execute()
-        return {"status": "success"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    if not auth.delete_user(target_id):
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"status": "success"}
 
 if __name__ == "__main__":
     import os

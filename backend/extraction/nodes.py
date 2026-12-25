@@ -12,6 +12,7 @@ from .llm_clients import (
     build_content,
     extract_with_claude,
 )
+from .box_snapping import snap_locations
 from .preprocessor import preprocess
 from .prompts import EXTRACTION_PROMPT, EXTRACT_INSTRUCTION, build_repair_instruction
 from .schemas import Invoice
@@ -139,7 +140,11 @@ def validate_node(state: ExtractionState) -> Dict[str, Any]:
     clean = invoice.model_dump(mode="json")
     return {
         "parsed_data": clean,
-        "field_locations": _filter_locations(state.get("field_locations") or [], clean),
+        "field_locations": snap_locations(
+            _filter_locations(state.get("field_locations") or [], clean),
+            state.get("page_words") or [],
+            clean,
+        ),
         "warnings": consistency_warnings(invoice),
         "error_kind": None,
         "validation_errors": None,

@@ -6,7 +6,38 @@ on:
       - main
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 5s --health-retries 20
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: test
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r backend/requirements-dev.txt -c backend/constraints.txt
+      - run: python -m pytest backend/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
   deploy:
+    needs: test   # nothing reaches the server unless every test passes
     runs-on: ubuntu-latest
     steps:
       - name: Deploy via SSH
@@ -18,6 +49,8 @@ jobs:
           envs: VPS_ENV
           command_timeout: 30m
           script: |
+            set -e   # stop at the first error, so a failed deploy shows as failed
+
             export DEPLOY_DIR=/app/InvoiceReader
             export REPO=https://github.com/leopbar/InvoiceReader.git
 
@@ -33,12 +66,17 @@ jobs:
             cd "$DEPLOY_DIR"
 
             # Write env files (printf avoids shell-expanding special characters)
-            printf '%s' "$VPS_ENV" > .env
+            printf '%s\nRESTART_POLICY=unless-stopped\n' "$VPS_ENV" > .env
             grep -v '^VITE_' .env | grep -v '^#' | grep -v '^$' > backend/.env
+            chmod 600 .env backend/.env
 
-            # Rebuild and restart
+            # Rebuild. Then check the settings and update the database while the previous
+            # version is still running: if this fails, it stays in place.
             docker compose build --no-cache
-            docker compose up -d --remove-orphans
+            docker compose run --rm -T backend python -m backend.migrate < /dev/null
+
+            # Restart and wait until everything answers
+            docker compose up -d --remove-orphans --wait
             docker image prune -f
 
             echo "Deploy finished."

@@ -101,7 +101,7 @@ function getFriendlyErrorMessage(error: string): { title: string, message: strin
   if (lowError.includes("could not read file") || lowError.includes("unsupported")) {
     return {
       title: "Unsupported or corrupt file",
-      message: "We're having trouble opening this file. Please make sure it's a valid PDF or image and try again."
+      message: error.replace(/^.*could not read file: /i, '')   // e.g. password-protected, too many pages
     };
   }
 
@@ -163,8 +163,8 @@ export default function UploadPage() {
   const [isUploading, setIsUploading] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(-1);
 
-  const blocker = useBlocker(({ nextLocation }) =>
-    isUploading && nextLocation.pathname !== window.location.pathname
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    isUploading && nextLocation.pathname !== currentLocation.pathname
   );
 
   useEffect(() => {
@@ -218,6 +218,7 @@ export default function UploadPage() {
     }));
     setFileResults(initialResults);
 
+    let savedCount = 0;
     for (let i = 0; i < files.length; i++) {
       setCurrentIndex(i);
       setFileResults(prev => {
@@ -230,8 +231,8 @@ export default function UploadPage() {
       let extractionError: string | null = null;
 
       // --- EXTRACTION via SSE ---
-      await new Promise<void>((resolve) => {
-        uploadInvoiceStreaming(
+      try {
+        await uploadInvoiceStreaming(
           files[i],
           // onStep
           (step: string, _detail: string) => {
@@ -254,15 +255,18 @@ export default function UploadPage() {
           // onResult
           (result: any) => {
             extractionResult = result;
-            resolve();
           },
           // onError
           (message: string) => {
             extractionError = message;
-            resolve();
           }
         );
-      });
+      } catch {
+        // The connection dropped; an answer that had already arrived still counts.
+      }
+      if (!extractionResult && !extractionError) {
+        extractionError = 'The connection to the server was lost. Please try again.';
+      }
 
       if (extractionError || !extractionResult?.success) {
         // Mark the last active step as error
@@ -286,6 +290,7 @@ export default function UploadPage() {
 
       try {
         const saved = await saveInvoice(extractionResult.data);
+        savedCount++;
         updateStep(i, 'saving_data', 'done');
         setFileResults(prev => {
           const next = [...prev];
@@ -305,7 +310,7 @@ export default function UploadPage() {
 
     setIsUploading(false);
     setCurrentIndex(-1);
-    toast.success('Batch processing complete!');
+    if (savedCount === files.length) toast.success('Batch processing complete!');
   };
 
   const onDrop = useCallback(async (acceptedFiles: File[]) => {
@@ -315,6 +320,8 @@ export default function UploadPage() {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
+    onDropRejected: rejections =>
+      toast.error(`${rejections.map(r => r.file.name).join(', ')}: this file type is not supported.`),
     disabled: isUploading,
     accept: {
       'application/pdf': ['.pdf'],
@@ -394,7 +401,7 @@ export default function UploadPage() {
             <button disabled={isUploading} className="px-6 py-2.5 bg-white border border-gray-300 rounded-lg shadow-sm text-gray-700 font-medium hover:bg-gray-50 transition-colors disabled:opacity-50">
               Browse Files
             </button>
-            <p className="text-xs text-gray-400">Supported: PDF, PNG, JPG/JPEG, DOCX, TXT</p>
+            <p className="text-xs text-gray-400">Supported: PDF, PNG, JPG/JPEG, WEBP, DOCX, TXT, CSV</p>
           </div>
         </div>
       )}
@@ -415,14 +422,16 @@ export default function UploadPage() {
       )}
 
       {fileResults.length > 0 && !isUploading && (
-        <div className="mb-4 flex justify-between items-center bg-green-50 text-green-800 border border-green-200 px-4 py-3 rounded-xl">
+        <div className={`mb-4 flex justify-between items-center border px-4 py-3 rounded-xl ${
+          fileResults.every(f => f.isSaved) ? 'bg-green-50 text-green-800 border-green-200' : 'bg-amber-50 text-amber-800 border-amber-200'
+        }`}>
           <div className="flex items-center space-x-2">
-            <CheckCircle size={18} />
+            {fileResults.every(f => f.isSaved) ? <CheckCircle size={18} /> : <AlertCircle size={18} />}
             <span className="font-medium text-sm">
               Done — {fileResults.filter(f => f.isSaved).length} of {fileResults.length} saved.
             </span>
           </div>
-          <button onClick={handleClear} className="text-xs font-semibold bg-white px-3 py-1.5 rounded border border-green-200 hover:bg-green-50 transition-colors">
+          <button onClick={handleClear} className="text-xs font-semibold bg-white px-3 py-1.5 rounded border border-current/20 hover:bg-white/60 transition-colors">
             Clear & Upload More
           </button>
         </div>
@@ -496,17 +505,6 @@ export default function UploadPage() {
                   <p className="text-red-600 text-sm max-w-md mx-auto leading-relaxed">
                     {getFriendlyErrorMessage(result.error).message}
                   </p>
-                  <div className="pt-4">
-                    <button 
-                      onClick={() => {
-                        // Small hack to re-trigger upload for this specific file
-                        // but since sequential loop is complex, we just suggest re-drop
-                      }}
-                      className="text-xs font-bold text-red-700 bg-red-100 hover:bg-red-200 px-4 py-2 rounded-lg transition-colors"
-                    >
-                      Check file & try again
-                    </button>
-                  </div>
                 </div>
               )}
             </div>

@@ -63,9 +63,36 @@ const COLUMNS: ColumnDef[] = [
 
 const DEFAULT_COLUMNS = ['invoice_number', 'supplier_name', 'invoice_date', 'total_amount', 'status'];
 
+const isBlank = (val: any) => val === null || val === undefined || val === '';
+
+function formatMoney(value: any, currency?: string | null) {
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency || 'USD' }).format(Number(value));
+  } catch { // the currency is whatever was printed on the document, not always an ISO code
+    return `${currency} ${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
+  }
+}
+
+/** Text from a document must not run as a formula when the CSV is opened in a spreadsheet. */
+const csvCell = (val: any) => {
+  const text = isBlank(val) ? '' : String(val);
+  const isFormula = /^[=+\-@\t\r]/.test(text) && Number.isNaN(Number(text));
+  return `"${(isFormula ? `'${text}` : text).replace(/"/g, '""')}"`;
+};
+
+const copyText = async (text: string, message: string) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(message);
+  } catch {
+    toast.error('Could not copy: the browser did not allow it.');
+  }
+};
+
 export default function HistoryPage() {
   const [invoices, setInvoices] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [selectedInvoices, setSelectedInvoices] = useState<string[]>([]);
   const [isDeleting, setIsDeleting] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -81,7 +108,8 @@ export default function HistoryPage() {
     const saved = localStorage.getItem('invoice_table_cols');
     if (saved) {
       try {
-        setSelectedColIds(JSON.parse(saved));
+        const ids = JSON.parse(saved);
+        if (Array.isArray(ids)) setSelectedColIds(ids);
       } catch (e) {
         // Fallback
       }
@@ -102,7 +130,9 @@ export default function HistoryPage() {
     try {
       const data = await getInvoices();
       setInvoices(data.invoices || []);
+      setLoadFailed(false);
     } catch (err) {
+      setLoadFailed(true);
       toast.error('Failed to load invoices');
     } finally {
       setIsLoading(false);
@@ -138,9 +168,7 @@ export default function HistoryPage() {
 
   const copyColumn = (col: ColumnDef, e: React.MouseEvent) => {
     e.stopPropagation(); // prevent row click
-    const values = invoices.map(inv => col.getValue(inv) || '');
-    navigator.clipboard.writeText(values.join('\n'));
-    toast.success('Column copied!');
+    copyText(invoices.map(inv => col.getValue(inv) ?? '').join('\n'), 'Column copied!');
   };
 
   const toggleSelectAll = () => {
@@ -190,13 +218,12 @@ export default function HistoryPage() {
         const val = col.getValue(inv);
         // Replace tabs and newlines to prevent breaking TSV format
         if (typeof val === 'string') return val.replace(/\t|\n/g, ' ');
-        return val || '';
+        return val ?? '';
       }).join('\t');
     });
 
     const finalString = [headers, ...rows].join('\n');
-    navigator.clipboard.writeText(finalString);
-    toast.success('All visible data copied to clipboard!');
+    copyText(finalString, 'All visible data copied to clipboard!');
   };
 
   const downloadCSV = () => {
@@ -209,14 +236,7 @@ export default function HistoryPage() {
     
     // Data rows
     const rows = invoices.map(inv => {
-      return activeColumns.map(col => {
-        const val = col.getValue(inv);
-        let strVal = val === null || val === undefined ? '' : String(val);
-        // Escape quotes
-        strVal = strVal.replace(/"/g, '""');
-        // Wrap in quotes
-        return `"${strVal}"`;
-      }).join(',');
+      return activeColumns.map(col => csvCell(col.getValue(inv))).join(',');
     });
 
     const csvContent = BOM + [headers, ...rows].join('\n');
@@ -249,7 +269,7 @@ export default function HistoryPage() {
 
   return (
     <div className="max-w-[95%] mx-auto space-y-6">
-      <div className="flex justify-between items-end">
+      <div className="flex flex-wrap gap-4 justify-between items-end">
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Invoice History</h1>
           <p className="text-gray-500 mt-1">
@@ -257,12 +277,12 @@ export default function HistoryPage() {
           </p>
         </div>
         
-        <div className="flex items-center space-x-3 relative">
+        <div className="flex flex-wrap items-center gap-3 relative">
           {selectedInvoices.length > 0 && (
             <button
               onClick={handleDeleteSelected}
               disabled={isDeleting}
-              className="flex items-center space-x-2 px-4 py-2 bg-red-600 text-white font-medium rounded-lg hover:bg-red-700 transition shadow-sm disabled:opacity-50 mr-2"
+              className="flex items-center space-x-2 px-4 py-2 bg-red-600 text-white font-medium rounded-lg hover:bg-red-700 transition shadow-sm disabled:opacity-50"
             >
               {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
               <span>Delete Selected ({selectedInvoices.length})</span>
@@ -295,7 +315,7 @@ export default function HistoryPage() {
             </button>
             
             {showConfig && (
-              <div className="absolute right-0 mt-2 w-[500px] bg-white border border-gray-200 rounded-xl shadow-2xl z-50 flex flex-col max-h-[70vh]">
+              <div className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-[500px] max-w-[calc(100vw-3rem)] bg-white border border-gray-200 rounded-xl shadow-2xl z-50 flex flex-col max-h-[70vh]">
                 <div className="p-4 border-b flex justify-between items-center bg-gray-50 rounded-t-xl">
                   <h3 className="font-bold text-gray-800">Available Columns</h3>
                   <button 
@@ -334,7 +354,17 @@ export default function HistoryPage() {
         </div>
       </div>
 
-      {invoices.length === 0 ? (
+      {loadFailed ? (
+        <div className="bg-white border rounded-xl p-16 text-center shadow-sm space-y-4">
+          <h3 className="text-xl font-medium text-gray-800">Could not load the invoices</h3>
+          <button
+            onClick={fetchInvoices}
+            className="px-6 py-2.5 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition"
+          >
+            Try again
+          </button>
+        </div>
+      ) : invoices.length === 0 ? (
         <div className="bg-white border rounded-xl p-16 text-center shadow-sm space-y-4">
           <div className="bg-gray-50 p-4 rounded-full inline-block">
             <FileText size={48} className="text-gray-400" />
@@ -397,14 +427,11 @@ export default function HistoryPage() {
                     {activeColumns.map(col => {
                       const val = col.getValue(inv);
                       // Custom rendering for specifics
-                      let displayVal = val || '-';
+                      let displayVal = isBlank(val) ? '-' : val;
                       
                       // Format currency for certain fields
-                      if (['total_amount', 'subtotal', 'tax_amount', 'discount'].includes(col.id) && val !== null && val !== undefined) {
-                        displayVal = new Intl.NumberFormat('en-US', {
-                          style: 'currency',
-                          currency: inv.currency || 'USD'
-                        }).format(Number(val));
+                      if (['total_amount', 'subtotal', 'tax_amount', 'discount'].includes(col.id) && !isBlank(val)) {
+                        displayVal = formatMoney(val, inv.currency);
                       }
 
                       if (col.id === 'status') {
@@ -418,7 +445,7 @@ export default function HistoryPage() {
                       }
                       
                       return (
-                        <td key={col.id} className="px-6 py-3 font-medium text-gray-600 text-sm max-w-[300px] truncate" title={String(val)}>
+                        <td key={col.id} className="px-6 py-3 font-medium text-gray-600 text-sm max-w-[300px] truncate" title={isBlank(val) ? undefined : String(val)}>
                           {displayVal}
                         </td>
                       );

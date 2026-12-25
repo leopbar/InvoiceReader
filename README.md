@@ -25,7 +25,7 @@
   <img src="https://img.shields.io/badge/Vite-6-646CFF?style=flat&logo=vite&logoColor=white" />
   <img src="https://img.shields.io/badge/Google_Gemini-Primary-4285F4?style=flat&logo=google&logoColor=white" />
   <img src="https://img.shields.io/badge/OpenAI-Fallback-412991?style=flat&logo=openai&logoColor=white" />
-  <img src="https://img.shields.io/badge/Supabase-Database_+_Auth-3ECF8E?style=flat&logo=supabase&logoColor=white" />
+  <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat&logo=postgresql&logoColor=white" />
   <img src="https://img.shields.io/badge/Tests-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white" />
   <img src="https://img.shields.io/badge/Deploy-Hostinger_VPS-673AB7?style=flat" />
 </p>
@@ -93,7 +93,7 @@ Recruiters, hiring managers, and curious developers are all welcome.
 - 📡 **Real-time progress streaming** — Server-Sent Events (SSE) push pipeline state to the UI as each node runs
 
 ### Application Features
-- 🔐 **Role-based access control** — admin/user roles with JWT validation on every endpoint
+- 🔐 **Role-based access control** — admin/user roles checked on every endpoint
 - 👥 **User management** — admin panel for creating, listing, and removing users
 - 📊 **Customizable history view** — users select which of 30+ columns to display, with preferences persisted in `localStorage`
 - 📤 **Flexible export** — copy by column, copy all visible data as TSV, or download CSV with proper UTF-8 BOM
@@ -103,7 +103,7 @@ Recruiters, hiring managers, and curious developers are all welcome.
 ### Engineering Quality
 - 🧪 **Comprehensive test suite** — pytest with fixtures, parametrized cases, and dedicated tests for schemas, nodes, graph routing, preprocessor, prompts, file processor, and security
 - 📝 **Structured logging** — request-level logging middleware + named loggers per module
-- 🛡️ **Security hardening** — file size limits, empty file detection, Bearer token enforcement, SQL injection protection, RLS on all Supabase tables
+- 🛡️ **Security hardening** — file size limits, empty file detection, Bearer token enforcement, SQL injection protection, sign-in throttling, signed document links
 - 🔧 **Type safety end-to-end** — Pydantic on the backend, TypeScript on the frontend, shared interface contracts
 
 ---
@@ -244,8 +244,10 @@ The React frontend reads this stream and animates a real-time pipeline visualiza
 
 | Component | Technology | Why |
 |-----------|------------|-----|
-| Database | **Supabase (PostgreSQL)** | Managed Postgres + auth + RLS in one service |
-| Auth | **Supabase Auth** | JWT-based, server-validated on every request |
+| Database | **PostgreSQL 18** in Docker | Relational data, private to the containers, plain-SQL migrations |
+| Auth | **bcrypt + server-side sessions** | Sign-out and user removal take effect immediately |
+| Files | **Docker volume + signed links** | Original documents next to the data they belong to |
+| Backups | **Daily dump of database and files** | `scripts/restore.sh` puts one back |
 | Hosting | **Hostinger VPS** | Cost-effective production hosting |
 | CI/CD | **Git push → auto-deploy** | Direct VPS deployment on `main` branch push |
 
@@ -255,88 +257,92 @@ The React frontend reads this stream and animates a real-time pipeline visualiza
 
 ### Prerequisites
 
-- Python 3.11+
-- Node.js 20+
-- A Supabase project ([supabase.com](https://supabase.com) — free tier is enough)
-- API keys for Google Gemini and OpenAI
+- Docker with Docker Compose
+- An Anthropic API key (you can enter it later in the app, under Settings)
 
-### Installation
+### Run it
 
 ```bash
-# Clone the repository
 git clone https://github.com/leopbar/InvoiceReader.git
 cd InvoiceReader
+cp .env.example .env                    # set POSTGRES_PASSWORD
+cp backend/.env.example backend/.env    # set SETTINGS_ENCRYPTION_KEY, ADMIN_EMAIL and ADMIN_PASSWORD
+docker compose up -d --build
+```
 
-# Backend setup
-cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+Open `http://localhost:3001` and sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD`. The first start creates the database tables and that admin; other users are created in the app, under Users.
 
-# Frontend setup
-cd ../frontend
+| Service | What it does | Address |
+|---------|--------------|---------|
+| `frontend` | The site; passes `/api` on to the backend | `127.0.0.1:3001` |
+| `backend` | The API; applies pending migrations when it starts | `127.0.0.1:8000` |
+| `db` | PostgreSQL, in the `pgdata` volume | only from the other containers |
+| `backup` | Daily copy of the database and the files to `./backups` | — |
+
+If a port is taken, change it in `.env` (`BACKEND_PORT`, `FRONTEND_PORT`).
+
+**Lost the admin password?** Set a new `ADMIN_PASSWORD` in `backend/.env` and run:
+
+```bash
+docker compose run --rm backend python -m backend.create_admin
+```
+
+### Development without Docker for the app
+
+Postgres still runs in Docker, opened on this machine by `docker-compose.dev.yml`:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db
+
+python -m venv backend/venv
+source backend/venv/bin/activate        # Windows: backend\venv\Scripts\activate
+pip install -r backend/requirements.txt
 npm install
+cp frontend/.env.example frontend/.env
 ```
 
-### Environment Variables
-
-Create `backend/.env`:
-
-```env
-GOOGLE_API_KEY=your_gemini_api_key
-OPENAI_API_KEY=your_openai_api_key
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_KEY=your_supabase_anon_key
-SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-
-# Admin bootstrap (used by create_admin.py)
-ADMIN_EMAIL=your_admin_email@example.com
-ADMIN_PASSWORD=your_strong_admin_password
-```
-
-Create `frontend/.env`:
-
-```env
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_KEY=your_supabase_anon_key
-VITE_API_URL=http://localhost:8000/api
-```
-
-### Database Setup
-
-Run the SQL schema in your Supabase SQL editor (creates tables for `suppliers`, `invoices`, `invoice_items`, `invoice_addresses`, and `user_roles` with Row Level Security enabled). The full schema is in `backend/setup_db.sql`.
-
-### Create the first admin user
+Fill in the `PG*` lines in `backend/.env`, then:
 
 ```bash
-cd backend
-python create_admin.py
-```
+# Terminal 1 — backend
+python -m backend.migrate
+uvicorn backend.main:app --reload --port 8000
 
-The script reads `ADMIN_EMAIL` and `ADMIN_PASSWORD` from your `.env` file — credentials are never hardcoded in source code.
-
-### Run the application
-
-**Option 1: Single command (recommended)**
-```bash
-./start.sh
-```
-
-**Option 2: Run services separately**
-```bash
-# Terminal 1 — Backend
-cd backend
-uvicorn main:app --reload --port 8000
-
-# Terminal 2 — Frontend
-cd frontend
+# Terminal 2 — frontend, at http://localhost:5173
 npm run dev
 ```
 
-- Frontend: `http://localhost:5173`
-- Backend API: `http://localhost:8000`
-- Auto-generated API docs (dev only): `http://localhost:8000/docs`
+With `ENVIRONMENT=development` the API documentation is at `http://localhost:8000/docs`.
+
+### Database changes
+
+Add the next numbered file to `backend/migrations` (for example `002_invoice_owner.sql`). It is applied when the backend starts, and by the deploy before the new version replaces the old one.
+
+### Backups
+
+The `backup` service writes `db-<date>.dump` (kept for 14 days) and `documents-<date>.tar.gz` (the 2 newest) to `./backups`. To put one back, replacing the current database:
+
+```bash
+docker compose stop backend
+docker compose run --rm --no-deps --entrypoint "sh /scripts/restore.sh" backup 20261224-221024
+docker compose up -d
+```
+
+On a new server, start with `docker compose up -d --wait db`, and use the same `SETTINGS_ENCRYPTION_KEY` as before: without it, the Anthropic key has to be entered again. The backups are on the same disk as the data, so also copy them somewhere else.
+
+### Deploy
+
+A push to `main` deploys to the VPS. The `VPS_ENV` secret on GitHub holds the variables of both `.env.example` files. If one is missing or a migration fails, the deploy stops and the previous version keeps running.
+
+### Moving from Supabase
+
+`backend/import_supabase.py` copies users (with their passwords), invoices, settings and files. It only reads from Supabase and can run more than once. The project must be active: a paused one is resumed in the Supabase dashboard. With `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in `backend/.env`:
+
+```bash
+docker compose run --rm -e SUPABASE_DB_URL="postgresql://...:[YOUR-PASSWORD]@..." backend python -m backend.import_supabase
+```
+
+`SUPABASE_DB_URL` is the "Session pooler" connection string under Connect in the dashboard. Leave `[YOUR-PASSWORD]` in it: the script asks for the password. When it reports that everything was copied, remove the `SUPABASE_*` variables and delete the old project: its tables can be read with the public key.
 
 ---
 
@@ -345,22 +351,14 @@ npm run dev
 The repository includes a comprehensive test suite covering schemas, graph logic, file processing, prompts, and security.
 
 ```bash
-cd backend
-pytest                              # Run all unit tests
-pytest tests/test_schemas.py -v     # Pydantic validation tests
-pytest tests/test_graph_routing.py  # LangGraph routing logic
-pytest tests/test_nodes.py          # Individual graph nodes
-pytest tests/test_preprocessor.py   # Text cleanup + complexity routing
-pytest tests/test_file_processor.py # File reading + base64 encoding
-pytest tests/test_prompts.py        # Prompt templates
+pip install -r backend/requirements-dev.txt -c backend/constraints.txt
+python -m pytest backend/tests   # backend
+npm ci && npm test               # frontend (Node 22 or newer)
 ```
 
-### Security boundary tests
+A push to `main` is deployed only if all of them pass (`.github/workflows/deploy.yml`). Scenarios for the whole system, with the last results: [docs/test-scenarios.md](docs/test-scenarios.md).
 
-```bash
-# Tests for auth, file size limits, SQL injection (requires running server)
-python tests/test_security_api.py
-```
+The tests for login, permissions, migrations and saved invoices need Postgres. They create a temporary database on the server from the `PG*` variables in `backend/.env` (see "Development without Docker for the app") and drop it at the end. Without a server they are skipped.
 
 ---
 
@@ -374,29 +372,37 @@ InvoiceReader/
 │   │   ├── nodes.py                # Individual graph nodes
 │   │   ├── state.py                # TypedDict state contract
 │   │   ├── schemas.py              # Pydantic models (Invoice, etc.)
-│   │   ├── llm_clients.py          # Gemini / OpenAI client factory
+│   │   ├── llm_clients.py          # Claude client
 │   │   ├── preprocessor.py         # Text cleanup + complexity heuristics
 │   │   └── prompts.py              # Extraction + targeted retry prompts
 │   ├── tests/                      # pytest test suite
 │   ├── main.py                     # FastAPI app + endpoints
-│   ├── database.py                 # Supabase client setup
+│   ├── auth.py                     # Users, passwords, sessions
+│   ├── database.py                 # Postgres connection pool
+│   ├── migrate.py                  # Applies migrations/, creates the first admin
+│   ├── migrations/                 # Numbered SQL files
 │   ├── file_processor.py           # PDF/DOCX/image/text parsing
-│   ├── supabase_service.py         # DB persistence (suppliers, invoices, items)
-│   ├── setup_db.sql                # Schema migration for Supabase
-│   ├── create_admin.py             # Bootstrap initial admin user (env-based)
+│   ├── invoice_store.py            # Invoices, suppliers, items, addresses
+│   ├── document_store.py           # Original files, page images, signed links
+│   ├── settings_service.py         # AI model and API key set by an admin
+│   ├── create_admin.py             # Recover access: create or reset an admin
+│   ├── import_supabase.py          # One-off copy from the old Supabase project
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
 │   │   ├── pages/                  # UploadPage, HistoryPage, etc.
 │   │   ├── components/             # ExtractedDataDisplay, etc.
 │   │   ├── context/                # AuthContext (session + admin role)
-│   │   ├── services/               # api.ts (axios + SSE), supabase.ts
+│   │   ├── services/               # api.ts (axios + SSE), session.ts (login token)
 │   │   ├── App.tsx                 # Routes + layout
 │   │   └── main.tsx
 │   ├── package.json
 │   └── vite.config.ts
+├── scripts/                        # backup.sh, restore.sh
 ├── assets/                         # README screenshots and GIFs
-├── start.sh                        # One-command startup
+├── docker-compose.yml              # db, backend, frontend, backup
+├── docker-compose.dev.yml          # Opens Postgres on this machine
+├── start.sh                        # Backend without Docker
 ├── package.json                    # npm workspaces root
 └── README.md
 ```
@@ -407,10 +413,13 @@ InvoiceReader/
 
 This project applies several production security practices:
 
-- **JWT validation on every protected endpoint** via `Depends(verify_token)`
-- **Admin-only endpoints** double-check role membership in `user_roles` table
-- **Service-role Supabase client** is server-only and never exposed to the frontend
-- **Row Level Security (RLS)** enabled on every Supabase table
+- **Login required on every endpoint** except sign-in, health and signed document links; a test fails if a new endpoint forgets it
+- **Admin-only endpoints** check the role in the database on every request
+- **Passwords** are stored as bcrypt hashes, and session tokens only as SHA-256; a session ends after 7 days without use
+- **Sign-in throttling** — 10 wrong passwords for an email from one address pause it for 15 minutes
+- **Document links** are signed and expire after an hour
+- **PostgreSQL has no public port**; only the other containers reach it
+- **The Anthropic key** saved by an admin is encrypted in the database
 - **File size limit** (10 MB) and empty-file rejection on upload
 - **CORS allowlist** configurable via env var (no `*` in production with credentials)
 - **Bearer token format enforced** — rejects Basic auth and missing headers
@@ -418,13 +427,13 @@ This project applies several production security practices:
 - **Production mode disables `/docs` and `/redoc`** to reduce attack surface
 - **No credentials in source code** — all secrets loaded from `.env` files (never committed)
 
-> ⚠️ **Note on initial development:** the SQL schema currently uses permissive RLS policies (`USING (true)`) for rapid iteration. Production deployments should tighten these to per-user policies (e.g., `USING (auth.uid() = user_id)`).
+> ⚠️ **Shared invoices:** every signed-in user can see and delete all invoices. Per-user access is on the roadmap.
 
 ---
 
 ## 🛣️ Roadmap
 
-- [ ] Per-user RLS policies on invoices and suppliers
+- [ ] Per-user access to invoices (today every signed-in user sees all of them)
 - [ ] Langfuse integration for full LLM observability and cost tracking
 - [ ] Quality metrics dashboard (per-field accuracy, retry rate, fallback frequency)
 - [ ] Batch upload with parallel pipeline execution

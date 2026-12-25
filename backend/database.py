@@ -1,21 +1,48 @@
+"""
+PostgreSQL access.
+
+The server and login come from the standard PGHOST, PGPORT, PGUSER, PGPASSWORD and
+PGDATABASE variables: docker-compose.yml sets them, and backend/.env can set them when
+the backend runs outside Docker.
+"""
 import os
+import threading
+from typing import ContextManager, Optional
+
 from dotenv import load_dotenv
-from supabase import create_client, Client
+from psycopg import Connection
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
-env_path = os.path.join(os.path.dirname(__file__), ".env")
-load_dotenv(dotenv_path=env_path)
+load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), ".env"))
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+_pool: Optional[ConnectionPool] = None
+_pool_lock = threading.Lock()
 
-if not SUPABASE_URL or not SUPABASE_KEY:
-    raise ValueError("Missing Supabase credentials. Check your .env file.")
 
-# Initialize the Supabase client
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+def _get_pool() -> ConnectionPool:
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            _pool = ConnectionPool(
+                kwargs={"row_factory": dict_row, "connect_timeout": 5},
+                min_size=1,
+                max_size=10,
+                timeout=10,
+                check=ConnectionPool.check_connection,   # replaces connections lost in a database restart
+                open=True,
+            )
+        return _pool
 
-# Admin client with service role for user management
-supabase_admin: Client | None = None
-if SUPABASE_SERVICE_ROLE_KEY:
-    supabase_admin = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+
+def connection() -> ContextManager[Connection]:
+    """`with connection() as conn:` is one transaction: commits at the end, rolls back on an error."""
+    return _get_pool().connection()
+
+
+def close_pool() -> None:
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.close()
+            _pool = None

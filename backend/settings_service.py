@@ -1,27 +1,23 @@
 """
 LLM settings managed from the admin screen.
 
-Stored in the `app_settings` table (one row, id = 'llm'), readable only with the
-service-role key. The Anthropic API key is encrypted at rest with Fernet; the
-encryption key comes from SETTINGS_ENCRYPTION_KEY, or is derived from
-SUPABASE_SERVICE_ROLE_KEY when that variable is not set.
+Stored in the `app_settings` table (one row, id = 'llm'). The Anthropic API key is
+encrypted at rest with Fernet, using a key derived from SETTINGS_ENCRYPTION_KEY.
 """
 import base64
 import hashlib
 import logging
 import os
-import threading
-import time
 from dataclasses import dataclass, asdict
 from typing import Optional
 
+import psycopg
 from cryptography.fernet import Fernet, InvalidToken
 
-from backend.database import supabase_admin
+from backend.database import connection
 
 logger = logging.getLogger("invoice_reader.settings")
 
-SETTINGS_TABLE = "app_settings"
 SETTINGS_ROW_ID = "llm"
 
 # Models the admin can pick from. Keep in sync with the frontend list.
@@ -37,8 +33,6 @@ EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"]
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "medium"
 DEFAULT_FALLBACK_MODEL = "claude-sonnet-5-5"
-
-_CACHE_TTL_SECONDS = 30
 
 
 @dataclass
@@ -57,65 +51,57 @@ class LLMSettings:
         return d
 
 
-def _fernet() -> Fernet:
-    secret = os.environ.get("SETTINGS_ENCRYPTION_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+def app_secret() -> str:
+    """Server secret: encrypts the stored API key and signs document links."""
+    secret = os.environ.get("SETTINGS_ENCRYPTION_KEY")
     if not secret:
-        raise RuntimeError("SETTINGS_ENCRYPTION_KEY (or SUPABASE_SERVICE_ROLE_KEY) must be set to store API keys.")
+        raise RuntimeError("SETTINGS_ENCRYPTION_KEY is not set. Generate one with: openssl rand -hex 32")
+    return secret
+
+
+def fernet_for(secret: str) -> Fernet:
     digest = hashlib.sha256(secret.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 
 
 def encrypt_secret(value: str) -> str:
-    return _fernet().encrypt(value.encode("utf-8")).decode("utf-8")
+    return fernet_for(app_secret()).encrypt(value.encode("utf-8")).decode("utf-8")
 
 
 def decrypt_secret(token: str) -> Optional[str]:
     try:
-        return _fernet().decrypt(token.encode("utf-8")).decode("utf-8")
+        return fernet_for(app_secret()).decrypt(token.encode("utf-8")).decode("utf-8")
     except (InvalidToken, ValueError):
         logger.error("Stored Anthropic API key could not be decrypted (encryption key changed?).")
         return None
 
 
-_lock = threading.Lock()
-_cached: Optional[LLMSettings] = None
-_cached_at = 0.0
-
-
 def _read_row() -> Optional[dict]:
-    if not supabase_admin:
-        return None
     try:
-        res = supabase_admin.table(SETTINGS_TABLE).select("*").eq("id", SETTINGS_ROW_ID).execute()
-        return res.data[0] if res.data else None
-    except Exception as e:
-        logger.warning(f"Could not read {SETTINGS_TABLE}: {e}")
+        with connection() as conn:
+            return conn.execute("SELECT * FROM app_settings WHERE id = %s", (SETTINGS_ROW_ID,)).fetchone()
+    except psycopg.Error as e:
+        logger.warning(f"Could not read app_settings: {e}")
         return None
 
 
-def get_llm_settings(force_refresh: bool = False) -> LLMSettings:
-    global _cached, _cached_at
-    with _lock:
-        if not force_refresh and _cached and time.time() - _cached_at < _CACHE_TTL_SECONDS:
-            return _cached
-
-        row = _read_row() or {}
-        settings = LLMSettings(
-            model=row.get("model") if row.get("model") in MODEL_IDS else DEFAULT_MODEL,
-            effort=row.get("effort") if row.get("effort") in EFFORT_LEVELS else DEFAULT_EFFORT,
-            fallback_model=row.get("fallback_model") if row.get("fallback_model") in MODEL_IDS else (
-                None if row and row.get("fallback_model") in ("", "none") else DEFAULT_FALLBACK_MODEL
-            ),
-        )
-        if row.get("api_key_encrypted"):
-            settings.api_key = decrypt_secret(row["api_key_encrypted"])
-            settings.api_key_source = "database" if settings.api_key else "none"
-        if not settings.api_key and os.environ.get("ANTHROPIC_API_KEY"):
-            settings.api_key = os.environ["ANTHROPIC_API_KEY"]
-            settings.api_key_source = "environment"
-
-        _cached, _cached_at = settings, time.time()
-        return settings
+def get_llm_settings() -> LLMSettings:
+    """Always read from the database: there are several API processes, and a change must reach all of them."""
+    row = _read_row() or {}
+    settings = LLMSettings(
+        model=row.get("model") if row.get("model") in MODEL_IDS else DEFAULT_MODEL,
+        effort=row.get("effort") if row.get("effort") in EFFORT_LEVELS else DEFAULT_EFFORT,
+        fallback_model=row.get("fallback_model") if row.get("fallback_model") in MODEL_IDS else (
+            None if row and row.get("fallback_model") in ("", "none") else DEFAULT_FALLBACK_MODEL
+        ),
+    )
+    if row.get("api_key_encrypted"):
+        settings.api_key = decrypt_secret(row["api_key_encrypted"])
+        settings.api_key_source = "database" if settings.api_key else "none"
+    if not settings.api_key and os.environ.get("ANTHROPIC_API_KEY"):
+        settings.api_key = os.environ["ANTHROPIC_API_KEY"]
+        settings.api_key_source = "environment"
+    return settings
 
 
 def update_llm_settings(
@@ -126,8 +112,6 @@ def update_llm_settings(
     clear_api_key: bool = False,
     updated_by: Optional[str] = None,
 ) -> LLMSettings:
-    if not supabase_admin:
-        raise RuntimeError("Admin client not configured (SUPABASE_SERVICE_ROLE_KEY missing).")
     if model not in MODEL_IDS:
         raise ValueError(f"Unknown model: {model}")
     if effort not in EFFORT_LEVELS:
@@ -137,17 +121,29 @@ def update_llm_settings(
     if fallback_model == model:
         fallback_model = None
 
-    record = {
+    params = {
         "id": SETTINGS_ROW_ID,
         "model": model,
         "effort": effort,
         "fallback_model": fallback_model or "none",
         "updated_by": updated_by,
+        "api_key": encrypt_secret(api_key.strip()) if api_key else None,
+        "change_key": bool(api_key or clear_api_key),
     }
-    if api_key:
-        record["api_key_encrypted"] = encrypt_secret(api_key.strip())
-    elif clear_api_key:
-        record["api_key_encrypted"] = None
-
-    supabase_admin.table(SETTINGS_TABLE).upsert(record).execute()
-    return get_llm_settings(force_refresh=True)
+    with connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings AS s (id, model, effort, fallback_model, updated_by, api_key_encrypted)
+            VALUES (%(id)s, %(model)s, %(effort)s, %(fallback_model)s, %(updated_by)s, %(api_key)s)
+            ON CONFLICT (id) DO UPDATE SET
+                model = EXCLUDED.model,
+                effort = EXCLUDED.effort,
+                fallback_model = EXCLUDED.fallback_model,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = now(),
+                api_key_encrypted = CASE WHEN %(change_key)s THEN EXCLUDED.api_key_encrypted
+                                         ELSE s.api_key_encrypted END
+            """,
+            params,
+        )
+    return get_llm_settings()

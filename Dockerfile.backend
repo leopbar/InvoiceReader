@@ -2,8 +2,8 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-COPY backend/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY backend/requirements.txt backend/constraints.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 COPY backend/ ./backend/
 COPY src/ ./src/
@@ -11,6 +11,12 @@ COPY src/ ./src/
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# The API handles uploaded files, so it runs without root. /data/documents is a volume.
+RUN useradd --create-home app && mkdir -p /data/documents && chown app:app /data/documents
+USER app
+
 EXPOSE 8000
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# Migrations run once, before the two API workers start. The longer worker timeout is for
+# slow machines: by default uvicorn kills a worker that is still importing after 5 seconds.
+CMD ["sh", "-c", "python -m backend.migrate && exec uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 2 --timeout-worker-healthcheck 60"]

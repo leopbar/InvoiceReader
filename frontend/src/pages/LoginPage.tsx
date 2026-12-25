@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { supabase } from '../services/supabase';
+import { useAuth } from '../context/AuthContext';
 import { Loader2, Receipt } from 'lucide-react';
 
 export default function LoginPage() {
+  const { signIn } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -12,17 +13,14 @@ export default function LoginPage() {
     e.preventDefault();
     setLoading(true);
     setError(null);
-    
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
-    
-    if (error) {
-      setError(error.message);
+
+    try {
+      await signIn(email, password);
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Could not reach the server. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    
-    setLoading(false);
   };
 
   return (

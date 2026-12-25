@@ -1,7 +1,7 @@
 # ADR-0008: Stateless JWT-based role access control (admin/user)
 
 ## Status
-Accepted
+Superseded by ADR-0011
 
 ## Context
 The application distinguishes two roles — regular users (upload/view/export

@@ -1,7 +1,7 @@
 # ADR-0007: Supabase for managed Postgres, Auth, and Row Level Security
 
 ## Status
-Accepted
+Superseded by ADR-0011
 
 ## Context
 The application needs a relational database (invoices have normalized

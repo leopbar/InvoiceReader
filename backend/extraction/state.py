@@ -8,6 +8,7 @@ class ExtractionState(TypedDict, total=False):
     # Inputs
     raw_text: Optional[str]
     pages: List[dict]               # page images: {media_type, data(bytes), width, height}
+    page_words: List[list]          # PDF text-layer words per page, for snapping boxes
     file_type: Optional[str]
 
     # After preprocessing

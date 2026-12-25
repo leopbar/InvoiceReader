@@ -1,21 +1,81 @@
+# Reads settings from .env in this folder (see .env.example). Start with: docker compose up -d --build
+#
+# RESTART_POLICY: the deploy sets it to unless-stopped, so production comes back after a
+# reboot; on a development machine the containers stay down until you start them.
+
+x-postgres-client: &postgres-client
+  PGHOST: db
+  PGPORT: "5432"
+  PGUSER: invoice_reader
+  PGDATABASE: invoice_reader
+  PGPASSWORD: ${POSTGRES_PASSWORD}
+
 services:
+  db:
+    image: postgres:18-alpine
+    restart: ${RESTART_POLICY:-no}
+    environment:
+      POSTGRES_USER: invoice_reader
+      POSTGRES_DB: invoice_reader
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # Over TCP on purpose: during the first start Postgres briefly answers on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "invoice_reader", "-d", "invoice_reader"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 300s   # the first start creates the database files, slow on a busy disk
+
   backend:
     build:
       context: .
       dockerfile: Dockerfile.backend
+    restart: ${RESTART_POLICY:-no}
     env_file: backend/.env
-    restart: unless-stopped
+    environment:
+      <<: *postgres-client
+      DOCUMENTS_DIR: /data/documents
+    volumes:
+      - documents:/data/documents
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 120s   # healthy as soon as it answers; this is only the limit for a slow start
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
 
   frontend:
     build:
       context: .
       dockerfile: Dockerfile.frontend
       args:
-        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
-        VITE_SUPABASE_KEY: ${VITE_SUPABASE_KEY}
-        VITE_API_URL: ${VITE_API_URL}
-    restart: unless-stopped
+        VITE_API_URL: ${VITE_API_URL:-}
+    restart: ${RESTART_POLICY:-no}
     ports:
-      - "127.0.0.1:3001:80"
+      - "127.0.0.1:${FRONTEND_PORT:-3001}:80"
+
+  # Daily copy of the database and the invoice files to ./backups. scripts/restore.sh puts one back.
+  backup:
+    image: postgres:18-alpine
+    restart: ${RESTART_POLICY:-no}
+    init: true   # lets the container stop at once instead of after 10 seconds
+    entrypoint: ["sh", "/scripts/backup.sh"]
+    environment: *postgres-client
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./backups:/backups
+      - documents:/data/documents
+    depends_on:
+      backend:
+        condition: service_healthy   # so the first copy already has the tables
+
+volumes:
+  pgdata:
+  documents:

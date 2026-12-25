@@ -1,72 +1,55 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { supabase } from '../services/supabase';
-import { Session, User } from '@supabase/supabase-js';
-import { getMe } from '../services/api';
+import { getMe, login, logout, type User } from '../services/api';
+import { getToken, onSessionEnd } from '../services/session';
 
 type AuthContextType = {
-  session: Session | null;
   user: User | null;
   isAdmin: boolean;
   loading: boolean;
+  serverDown: boolean;
+  signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [serverDown, setServerDown] = useState(false);
 
   useEffect(() => {
-    // Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        checkAdmin();
-      } else {
-        setLoading(false);
+    onSessionEnd(() => setUser(null));
+    if (!getToken()) {
+      setLoading(false);
+      return;
+    }
+    let retry: number | undefined;
+    const restore = async () => {
+      try {
+        setUser(await getMe());
+      } catch {
+        // A refused token is already gone from the session. Otherwise the server is
+        // restarting (a deploy): the user is still signed in, so wait for it.
+        if (getToken()) {
+          setServerDown(true);
+          retry = window.setTimeout(restore, 3000);
+          return;
+        }
       }
-    });
-
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        checkAdmin();
-      } else {
-        setIsAdmin(false);
-        setLoading(false);
-      }
-    });
-
-    return () => subscription.unsubscribe();
+      setServerDown(false);
+      setLoading(false);
+    };
+    restore();
+    return () => window.clearTimeout(retry);
   }, []);
 
-  const checkAdmin = async () => {
-    try {
-      const data = await getMe();
-      if (data && data.role === 'admin') {
-        setIsAdmin(true);
-      } else {
-        setIsAdmin(false);
-      }
-    } catch (e) {
-      setIsAdmin(false);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const signOut = async () => {
-    await supabase.auth.signOut();
+  const signIn = async (email: string, password: string) => {
+    setUser(await login(email, password));
   };
 
   return (
-    <AuthContext.Provider value={{ session, user, isAdmin, signOut, loading }}>
+    <AuthContext.Provider value={{ user, isAdmin: user?.role === 'admin', loading, serverDown, signIn, signOut: logout }}>
       {children}
     </AuthContext.Provider>
   );

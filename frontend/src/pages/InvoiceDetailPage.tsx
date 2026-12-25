@@ -39,6 +39,7 @@ export default function InvoiceDetailPage() {
   const [data, setData] = useState<any>(null);
   const [documentView, setDocumentView] = useState<DocumentView | null>(null);
   const [documentError, setDocumentError] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -46,6 +47,11 @@ export default function InvoiceDetailPage() {
     let cancelled = false;
     (async () => {
       setIsLoading(true);
+      setInvoice(null);
+      setData(null);
+      setDocumentView(null);
+      setDocumentError(null);
+      setNotFound(false);
       try {
         const response = await getInvoiceById(id);
         if (cancelled) return;
@@ -60,7 +66,9 @@ export default function InvoiceDetailPage() {
             if (!cancelled) setDocumentError(err?.response?.data?.detail || 'Could not load the original document.');
           }
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (cancelled) return;
+        setNotFound(err?.response?.status === 404);
         toast.error('Failed to load invoice details');
         console.error(err);
       } finally {
@@ -81,7 +89,7 @@ export default function InvoiceDetailPage() {
   if (!data) {
     return (
       <div className="text-center py-20 space-y-4">
-        <h2 className="text-2xl font-bold text-gray-800">Invoice not found</h2>
+        <h2 className="text-2xl font-bold text-gray-800">{notFound ? 'Invoice not found' : 'Could not load this invoice'}</h2>
         <button onClick={() => navigate('/history')} className="text-blue-600 hover:underline">
           Go back to history
         </button>

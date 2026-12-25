@@ -1,0 +1,11 @@
+# Development extra: opens Postgres on this machine, for DBeaver/psql, the test suite and
+# running the backend outside Docker.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+#
+# or put both files in COMPOSE_FILE (.env.example shows how) and use plain `docker compose`.
+
+services:
+  db:
+    ports:
+      - "127.0.0.1:${DB_PORT:-5434}:5432"

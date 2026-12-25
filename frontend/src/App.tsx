@@ -24,10 +24,10 @@ function Navigation() {
             <div className="bg-blue-600 p-2 rounded-lg text-white">
               <Receipt size={24} />
             </div>
-            <span className="font-bold text-xl text-gray-900 tracking-tight">Invoice Reader</span>
+            <span className="font-bold text-xl text-gray-900 tracking-tight sr-only sm:not-sr-only">Invoice Reader</span>
           </Link>
           
-          <div className="flex items-center space-x-4">
+          <div className="flex items-center sm:space-x-4">
             <Link 
               to="/" 
               className={`flex items-center space-x-2 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
@@ -35,7 +35,7 @@ function Navigation() {
               }`}
             >
               <Home size={18} />
-              <span>Home</span>
+              <span className="sr-only md:not-sr-only">Home</span>
             </Link>
             <Link 
               to="/history" 
@@ -44,7 +44,7 @@ function Navigation() {
               }`}
             >
               <Archive size={18} />
-              <span>History</span>
+              <span className="sr-only md:not-sr-only">History</span>
             </Link>
 
             {isAdmin && (
@@ -55,7 +55,7 @@ function Navigation() {
                 }`}
               >
                 <Users size={18} />
-                <span>Users</span>
+                <span className="sr-only md:not-sr-only">Users</span>
               </Link>
             )}
 
@@ -67,12 +67,12 @@ function Navigation() {
                 }`}
               >
                 <Settings size={18} />
-                <span>Settings</span>
+                <span className="sr-only md:not-sr-only">Settings</span>
               </Link>
             )}
 
-            <div className="pl-4 ml-2 border-l border-gray-200 flex items-center space-x-3">
-              <span className="text-sm font-medium text-gray-600 truncate max-w-[150px]">
+            <div className="pl-2 ml-1 sm:pl-4 sm:ml-2 border-l border-gray-200 flex items-center space-x-3">
+              <span className="text-sm font-medium text-gray-600 truncate max-w-[150px] hidden sm:inline">
                 {user?.email}
               </span>
               <button
@@ -91,17 +91,18 @@ function Navigation() {
 }
 
 function Layout() {
-  const { session, loading } = useAuth();
+  const { user, loading, serverDown } = useAuth();
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-4">
         <Loader2 className="animate-spin text-blue-500" size={48} />
+        {serverDown && <p className="text-gray-500">The server is not answering. Trying again...</p>}
       </div>
     );
   }
 
-  if (!session) {
+  if (!user) {
     return <LoginPage />;
   }
 

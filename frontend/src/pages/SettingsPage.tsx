@@ -59,6 +59,11 @@ export default function SettingsPage() {
     setFallbackModel(s.fallback_model ?? 'none');
   };
 
+  const chooseModel = (id: string) => {
+    setModel(id);
+    if (fallbackModel === id) setFallbackModel('none'); // the list below no longer offers it
+  };
+
   const handleSave = async (e?: React.FormEvent, clearKey = false) => {
     e?.preventDefault();
     setSaving(true);
@@ -137,7 +142,7 @@ export default function SettingsPage() {
                 model === m.id ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500' : 'border-gray-200 hover:border-blue-300'
               }`}
             >
-              <input type="radio" name="model" value={m.id} checked={model === m.id} onChange={() => setModel(m.id)} className="sr-only" />
+              <input type="radio" name="model" value={m.id} checked={model === m.id} onChange={() => chooseModel(m.id)} className="sr-only" />
               <div className="flex items-start justify-between">
                 <div>
                   <div className="font-medium text-gray-900">{m.label}</div>

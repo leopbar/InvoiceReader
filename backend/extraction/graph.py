@@ -95,11 +95,13 @@ def run_extraction(
     text: Optional[str] = None,
     pages: Optional[List[dict]] = None,
     file_type: Optional[str] = None,
+    page_words: Optional[List[list]] = None,
     progress_callback: Optional[Callable[[str, str], None]] = None,
 ) -> dict:
     initial_state: ExtractionState = {
         "raw_text": text,
         "pages": pages or [],
+        "page_words": page_words or [],
         "file_type": file_type,
         "progress_callback": progress_callback,
     }

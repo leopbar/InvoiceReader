@@ -1,7 +1,8 @@
 import axios from 'axios';
-import { supabase } from './supabase';
+import { endSession, getToken, startSession } from './session';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001/api';
+// By default the API is on the same site: nginx forwards /api to the backend.
+const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 export interface Invoice {
   supplier: any;
@@ -20,13 +21,37 @@ const apiClient = axios.create({
 });
 
 // Intercept requests to add the auth token dynamically
-apiClient.interceptors.request.use(async (config) => {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (session?.access_token) {
-    config.headers.Authorization = `Bearer ${session.access_token}`;
+apiClient.interceptors.request.use((config) => {
+  const token = getToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
+
+// Back to the login screen when the session has expired, was revoked, or ended in another tab
+apiClient.interceptors.response.use(undefined, (error) => {
+  if (error.response?.status === 401) endSession();
+  return Promise.reject(error);
+});
+
+export interface User {
+  id: string;
+  email: string;
+  role: 'admin' | 'user';
+  created_at: string;
+}
+
+export const login = async (email: string, password: string): Promise<User> => {
+  const response = await apiClient.post('/auth/login', { email, password });
+  startSession(response.data.token);
+  return response.data.user;
+};
+
+export const logout = async () => {
+  await apiClient.post('/auth/logout').catch(() => {}); // sign out here even if the server is unreachable
+  endSession();
+};
 
 export const uploadInvoice = async (file: File) => {
   const formData = new FormData();
@@ -47,8 +72,7 @@ export const uploadInvoiceStreaming = async (
   onError: (message: string) => void
 ): Promise<void> => {
   // Get auth token manually since we're using fetch, not axios
-  const { data: { session } } = await supabase.auth.getSession();
-  const token = session?.access_token;
+  const token = getToken();
 
   const formData = new FormData();
   formData.append('file', file);
@@ -61,9 +85,10 @@ export const uploadInvoiceStreaming = async (
     body: formData
   });
 
+  if (response.status === 401) endSession();
   if (!response.ok) {
-    const errorText = await response.text();
-    onError(`Upload failed (${response.status}): ${errorText}`);
+    const body = await response.json().catch(() => null); // nginx answers with HTML
+    onError(typeof body?.detail === 'string' ? body.detail : `Upload failed (${response.status})`);
     return;
   }
 
@@ -73,11 +98,10 @@ export const uploadInvoiceStreaming = async (
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: !done });
     const lines = buffer.split('\n');
-    buffer = lines.pop() ?? ''; // Keep the last incomplete line in the buffer
+    buffer = done ? '' : lines.pop() ?? ''; // Keep the last incomplete line in the buffer
 
     for (const line of lines) {
       if (line.startsWith('data: ')) {
@@ -95,6 +119,7 @@ export const uploadInvoiceStreaming = async (
         }
       }
     }
+    if (done) break;
   }
 };
 
@@ -118,7 +143,7 @@ export const deleteInvoices = async (invoiceIds: string[]) => {
   return response.data;
 };
 
-export const getUsers = async () => {
+export const getUsers = async (): Promise<User[]> => {
   const response = await apiClient.get('/users');
   return response.data;
 };
@@ -133,7 +158,7 @@ export const deleteUser = async (userId: string) => {
   return response.data;
 };
 
-export const getMe = async () => {
+export const getMe = async (): Promise<User> => {
   const response = await apiClient.get('/me');
   return response.data;
 };
@@ -157,7 +182,13 @@ export interface DocumentView {
 
 export const getInvoiceDocument = async (invoiceId: string): Promise<DocumentView> => {
   const response = await apiClient.get(`/invoices/${invoiceId}/document`);
-  return response.data;
+  const view: DocumentView = response.data;
+  const absolute = (link: string | null) => link && `${API_URL}${link}`; // links are relative to the API
+  return {
+    ...view,
+    original_url: absolute(view.original_url),
+    pages: view.pages.map(p => ({ ...p, url: absolute(p.url) })),
+  };
 };
 
 // ─── Admin: LLM settings ─────────────────────────────────────────────────────

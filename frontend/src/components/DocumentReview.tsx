@@ -171,7 +171,7 @@ function Row({ label, value, path, emphasize = false }: { label: string; value: 
       style={active ? { boxShadow: `inset 3px 0 0 ${color}` } : undefined}
     >
       <span className="w-32 shrink-0 text-sm text-gray-500 pt-0.5">{label}</span>
-      <span className={`flex-1 whitespace-pre-line break-words ${emphasize ? 'text-base font-semibold text-gray-900' : 'text-sm text-gray-900 font-medium'}`}>
+      <span className={`flex-1 min-w-0 whitespace-pre-line break-words ${emphasize ? 'text-base font-semibold text-gray-900' : 'text-sm text-gray-900 font-medium'}`}>
         {value || <span className="text-gray-300 font-normal">—</span>}
       </span>
       {value ? (
@@ -366,7 +366,7 @@ export default function DocumentReview({ data, locations, warnings, document, do
 
   return (
     <ReviewContext.Provider value={ctx}>
-    <div className="flex flex-col h-[calc(100vh-7rem)] min-h-[600px] rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
+    <div className="flex flex-col lg:h-[calc(100vh-7rem)] lg:min-h-[600px] rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between px-5 py-3 bg-slate-800 text-white">
         <div className="flex items-center gap-3 min-w-0">
@@ -386,7 +386,7 @@ export default function DocumentReview({ data, locations, warnings, document, do
         </div>
       </div>
 
-      <div className="flex flex-1 min-h-0">
+      <div className="flex flex-col lg:flex-row flex-1 min-h-0">
         {/* Thumbnails */}
         {isPages && pageCount > 1 && (
           <div className="hidden lg:flex flex-col gap-3 w-28 shrink-0 overflow-y-auto border-r border-gray-200 bg-gray-50 p-3">
@@ -401,9 +401,9 @@ export default function DocumentReview({ data, locations, warnings, document, do
         )}
 
         {/* Document viewer */}
-        <div className="flex flex-col flex-[1.15] min-w-0 border-r border-gray-200 bg-slate-100">
+        <div className="flex flex-col h-[60vh] lg:h-auto lg:flex-[1.15] min-w-0 border-r border-gray-200 bg-slate-100">
           {isPages && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white border-b border-gray-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white border-b border-gray-200">
               <div className="flex items-center gap-1">
                 <button onClick={() => zoomBy(-1)} className="p-1.5 rounded hover:bg-gray-100 text-gray-600" title="Zoom out"><ZoomOut size={18} /></button>
                 <button onClick={() => zoomBy(1)} className="p-1.5 rounded hover:bg-gray-100 text-gray-600" title="Zoom in"><ZoomIn size={18} /></button>
@@ -455,7 +455,7 @@ export default function DocumentReview({ data, locations, warnings, document, do
         </div>
 
         {/* Extracted data */}
-        <div className="flex-1 min-w-0 overflow-y-auto bg-gray-50/60 p-4 space-y-4">
+        <div className="lg:flex-1 min-w-0 lg:overflow-y-auto bg-gray-50/60 p-4 space-y-4">
           <div className="flex items-start justify-between">
             <div>
               <h2 className="text-lg font-bold text-gray-900">Extracted Data</h2>
@@ -566,7 +566,7 @@ export default function DocumentReview({ data, locations, warnings, document, do
 
       {/* Arrow from the hovered field to its location in the document */}
       {arrow && (
-        <svg className="fixed inset-0 w-screen h-screen pointer-events-none z-50" aria-hidden>
+        <svg className="hidden lg:block fixed inset-0 w-screen h-screen pointer-events-none z-50" aria-hidden>
           <defs>
             <marker id="review-arrowhead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M 0 0 L 10 5 L 0 10 z" fill={arrow.color} />

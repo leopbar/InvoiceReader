@@ -3,12 +3,67 @@ Shared fixtures for backend tests.
 """
 import os
 import sys
+import uuid
+
+import bcrypt
+import psycopg
 import pytest
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
+
+from backend import database, migrate   # noqa: E402  (importing database also loads backend/.env)
+
+
+# ─── Fixtures that need Postgres ───────────────────────────────────
+@pytest.fixture(scope="session")
+def _temporary_database():
+    """A new database with the current schema, on the server the PG* variables point to.
+
+    It is dropped at the end; the application's own database is not touched.
+    Without a server, the tests that need it are skipped (README, "Testing").
+    """
+    # On GitHub a missing server must stop the deploy, not skip half of the tests.
+    skip = pytest.fail if os.environ.get("CI") else pytest.skip
+    if not os.environ.get("PGHOST"):
+        skip("needs Postgres: set PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE")
+    try:
+        server = psycopg.connect(autocommit=True, connect_timeout=3)
+    except psycopg.OperationalError as e:
+        skip(f"Postgres is not reachable: {e}")
+
+    name = f"test_{uuid.uuid4().hex}"
+    server.execute(f"CREATE DATABASE {name}")
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("PGDATABASE", name)
+            migrate.apply_migrations()
+            yield
+            database.close_pool()
+    finally:
+        server.execute(f"DROP DATABASE {name} WITH (FORCE)")
+        server.close()
+
+
+@pytest.fixture
+def db(_temporary_database, monkeypatch):
+    """Empty tables. Passwords are hashed with the lowest cost, to keep the tests fast."""
+    monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", "test-secret")
+    gensalt = bcrypt.gensalt
+    monkeypatch.setattr(bcrypt, "gensalt", lambda rounds=4, prefix=b"2b": gensalt(rounds, prefix))
+    with database.connection() as conn:
+        conn.execute("TRUNCATE users, login_failures, suppliers, invoices, app_settings CASCADE")
+
+
+@pytest.fixture
+def documents(tmp_path, monkeypatch):
+    """An empty folder for the stored files."""
+    monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", "test-secret")
+    monkeypatch.setenv("DOCUMENTS_DIR", str(tmp_path / "documents"))
+    return tmp_path / "documents"
+
 
 # ─── Fixtures for Pydantic schema tests ────────────────────────────
 @pytest.fixture

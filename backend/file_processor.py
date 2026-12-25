@@ -9,7 +9,7 @@ Turns an uploaded file into what the extraction pipeline and the review screen n
 """
 import io
 import logging
-from typing import List, Optional, TypedDict
+from typing import List, Optional, Tuple, TypedDict
 
 import docx
 import pymupdf
@@ -34,11 +34,16 @@ class PageImage(TypedDict):
     height: int
 
 
-class ProcessedFile(TypedDict):
+# A word on a page: (x0, y0, x1, y1, text), coordinates normalized 0..1 from the top-left.
+Word = Tuple[float, float, float, float, str]
+
+
+class ProcessedFile(TypedDict, total=False):
     file_type: str
     kind: str                 # "pages" (visual) or "text"
     text: Optional[str]
     pages: List[PageImage]
+    words: List[List[Word]]   # per page, PDFs only; used to snap Claude's boxes to exact positions
 
 
 class UnsupportedFileError(ValueError):
@@ -62,6 +67,19 @@ def _encode_image(img: Image.Image) -> PageImage:
     return {"media_type": media_type, "data": buf.getvalue(), "width": img.width, "height": img.height}
 
 
+def _page_words(page) -> List[Word]:
+    """Word boxes in the same frame as the rendered page image (page rotation applied)."""
+    w, h = page.rect.width, page.rect.height
+    if not w or not h:
+        return []
+    matrix = page.rotation_matrix
+    out: List[Word] = []
+    for x0, y0, x1, y1, text, *_ in page.get_text("words", sort=True):
+        r = pymupdf.Rect(x0, y0, x1, y1) * matrix
+        out.append((r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h, text))
+    return out
+
+
 def _process_pdf(file_bytes: bytes) -> ProcessedFile:
     try:
         doc = pymupdf.open(stream=file_bytes, filetype="pdf")
@@ -80,7 +98,9 @@ def _process_pdf(file_bytes: bytes) -> ProcessedFile:
 
         pages: List[PageImage] = []
         text_parts: List[str] = []
+        words: List[List[Word]] = []
         for i, page in enumerate(doc, start=1):
+            words.append(_page_words(page))
             page_text = page.get_text("text").strip()
             if page_text:
                 text_parts.append(f"--- Page {i} ---\n{page_text}")
@@ -93,6 +113,7 @@ def _process_pdf(file_bytes: bytes) -> ProcessedFile:
         "kind": "pages",
         "text": "\n\n".join(text_parts) or None,   # None => scanned PDF; Claude reads the images
         "pages": pages,
+        "words": words,
     }
 
 
