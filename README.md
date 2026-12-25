@@ -334,16 +334,6 @@ On a new server, start with `docker compose up -d --wait db`, and use the same `
 
 A push to `main` deploys to the VPS. The `VPS_ENV` secret on GitHub holds the variables of both `.env.example` files. If one is missing or a migration fails, the deploy stops and the previous version keeps running.
 
-### Moving from Supabase
-
-`backend/import_supabase.py` copies users (with their passwords), invoices, settings and files. It only reads from Supabase and can run more than once. The project must be active: a paused one is resumed in the Supabase dashboard. With `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in `backend/.env`:
-
-```bash
-docker compose run --rm -e SUPABASE_DB_URL="postgresql://...:[YOUR-PASSWORD]@..." backend python -m backend.import_supabase
-```
-
-`SUPABASE_DB_URL` is the "Session pooler" connection string under Connect in the dashboard. Leave `[YOUR-PASSWORD]` in it: the script asks for the password. When it reports that everything was copied, remove the `SUPABASE_*` variables and delete the old project: its tables can be read with the public key.
-
 ---
 
 ## 🧪 Testing
@@ -386,7 +376,6 @@ InvoiceReader/
 │   ├── document_store.py           # Original files, page images, signed links
 │   ├── settings_service.py         # AI model and API key set by an admin
 │   ├── create_admin.py             # Recover access: create or reset an admin
-│   ├── import_supabase.py          # One-off copy from the old Supabase project
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/

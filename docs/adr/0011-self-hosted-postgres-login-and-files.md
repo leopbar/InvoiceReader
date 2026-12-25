@@ -45,8 +45,8 @@ Run everything on the same Docker Compose project and remove Supabase:
   deploy waits until the services are healthy, so a failure shows as a failed
   deploy.
 
-`backend/import_supabase.py` copies users, invoices, settings and files from the
-old project. It can be removed once the old project is gone.
+The data was copied from the old Supabase project in December 2026, and that
+project was then deleted. The import script is in the Git history (commit 2030260).
 
 ## Consequences
 
